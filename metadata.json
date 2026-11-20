@@ -1,0 +1,6 @@
+{
+  "name": "LedgerSheet — Small Business Accounting & Inventory",
+  "description": "Spreadsheet-first small business accounting with customer invoice tracking, automated monthly profit and tax reports, stock alerts, vendor management, real-time mobile sync, and Google Sheets integration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

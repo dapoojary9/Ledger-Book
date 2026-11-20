@@ -1,0 +1,35 @@
+appId: com.ledgersheet.desktop
+productName: LedgerSheet
+copyright: Copyright © 2026 LedgerSheet
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist-electron/**/*
+  - electron/**/*
+  - build/icon.*
+  - package.json
+  - "!node_modules/**"
+extraResources:
+  - from: dist
+    to: dist
+asar: true
+win:
+  icon: build/icon.ico
+  artifactName: "${productName}-${version}-${arch}.${ext}"
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: LedgerSheet
+portable:
+  artifactName: "${productName}-Portable-${version}-${arch}.${ext}"
