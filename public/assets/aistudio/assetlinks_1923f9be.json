@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "app.vercel.ledger_book_wheat.twa",
+        "sha256_cert_fingerprints": ["2B:95:E3:5A:74:63:1B:BB:0A:69:5E:A5:B9:1A:81:88:B5:E2:29:3E:3D:F5:B1:B5:BE:4F:5A:E1:D9:2A:C2:E0"]
+      }
+    }]
