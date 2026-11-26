@@ -479,10 +479,10 @@ export function InvoiceEditorModal({
                     <th className="w-8 px-2 py-2 text-center font-mono">Sl</th>
                     <th className="min-w-[130px] px-2 py-2">Stock SKU</th>
                     <th className="min-w-[180px] px-2 py-2">Product Description</th>
-                    <th className="w-20 px-2 py-2 font-mono">HSN Code</th>
-                    <th className="w-20 px-2 py-2 text-right font-mono">GST (%)</th>
-                    <th className="w-24 px-2 py-2 text-right font-mono">Unit Rate (₹)</th>
-                    <th className="w-16 px-2 py-2 text-right font-mono">Qty</th>
+                    <th className="w-24 min-w-[92px] px-1.5 py-2 font-mono">HSN Code</th>
+                    <th className="w-20 min-w-[78px] px-1.5 py-2 text-right font-mono">GST (%)</th>
+                    <th className="w-28 min-w-[112px] px-1.5 py-2 text-right font-mono">Unit Rate (₹)</th>
+                    <th className="w-20 min-w-[82px] px-1.5 py-2 text-right font-mono">Qty</th>
                     <th className="w-24 px-2 py-2 text-right font-mono">Total</th>
                     <th className="w-9 px-2 py-2 text-center" />
                   </tr>
@@ -517,16 +517,16 @@ export function InvoiceEditorModal({
                           className="h-8 w-full rounded border border-slate-300 px-2.5 text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
                         />
                       </td>
-                      <td className="px-2 py-2">
+                      <td className="px-1.5 py-2 min-w-[92px]">
                         <input
                           type="text"
                           value={line.hsnCode || ''}
                           onChange={(e) => updateItem(line.id, { hsnCode: e.target.value })}
                           placeholder="4819"
-                          className="h-8 w-full rounded border border-slate-300 px-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
+                          className="h-8 w-full min-w-[76px] rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none"
                         />
                       </td>
-                      <td className="px-2 py-2">
+                      <td className="px-1.5 py-2 min-w-[78px]">
                         <input
                           type="number"
                           min="0"
@@ -536,10 +536,10 @@ export function InvoiceEditorModal({
                           onChange={(e) =>
                             updateItem(line.id, { gstRate: Number(e.target.value) })
                           }
-                          className="h-8 w-full rounded border border-slate-300 px-2 text-right font-mono text-xs text-slate-900 tabular-nums focus:border-teal-700 focus:outline-none"
+                          className="h-8 w-full min-w-[64px] rounded border border-slate-300 bg-white px-2 text-right font-mono text-xs text-slate-900 tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none focus:border-teal-700 focus:outline-none"
                         />
                       </td>
-                      <td className="px-2 py-2">
+                      <td className="px-1.5 py-2 min-w-[112px]">
                         <input
                           type="number"
                           min="0"
@@ -549,10 +549,10 @@ export function InvoiceEditorModal({
                           onChange={(e) =>
                             updateItem(line.id, { unitPrice: Number(e.target.value) })
                           }
-                          className="h-8 w-full rounded border border-slate-300 px-2 text-right font-mono text-xs text-slate-900 tabular-nums focus:border-teal-700 focus:outline-none"
+                          className="h-8 w-full min-w-[96px] rounded border border-slate-300 bg-white px-2 text-right font-mono text-xs text-slate-900 tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none focus:border-teal-700 focus:outline-none"
                         />
                       </td>
-                      <td className="px-2 py-2">
+                      <td className="px-1.5 py-2 min-w-[82px]">
                         <input
                           type="number"
                           min="1"
@@ -562,7 +562,7 @@ export function InvoiceEditorModal({
                           onChange={(e) =>
                             updateItem(line.id, { quantity: Number(e.target.value) })
                           }
-                          className="h-8 w-full rounded border border-slate-300 px-2 text-right font-mono text-xs text-slate-900 tabular-nums focus:border-teal-700 focus:outline-none"
+                          className="h-8 w-full min-w-[68px] rounded border border-slate-300 bg-white px-2 text-right font-mono text-xs text-slate-900 tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none focus:border-teal-700 focus:outline-none"
                         />
                       </td>
                       <td className="px-2 py-2 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">

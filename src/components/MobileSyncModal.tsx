@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Check, Copy, Download, Laptop, MonitorDown, Smartphone, Wifi, X } from 'lucide-react';
+import { getIdToken } from '../services/firebaseAuth';
+import type { NetworkInfo } from '../services/realtimeClient';
 import type { ConnectedDevice } from '../types/accounting';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -29,6 +31,7 @@ export function MobileSyncModal({
 }: MobileSyncModalProps) {
   const [copied, setCopied] = useState(false);
   const [desktopBuilds, setDesktopBuilds] = useState<DesktopBuild[]>([]);
+  const [networkInfo, setNetworkInfo] = useState<NetworkInfo | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -36,16 +39,39 @@ export function MobileSyncModal({
       (window as unknown as { desktopApp?: { isElectron?: boolean } }).desktopApp
         ?.isElectron
     );
-    if (isElectron) return;
+    const isLocalHost =
+      typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' ||
+        window.location.hostname === '127.0.0.1' ||
+        isElectron);
+    if (!isLocalHost) return;
+
     let active = true;
-    fetch('/api/desktop/builds')
-      .then((res) => (res.ok ? res.json() : { builds: [] }))
-      .then((data: { builds?: DesktopBuild[] }) => {
-        if (active && Array.isArray(data.builds)) {
-          setDesktopBuilds(data.builds);
+    void (async () => {
+      try {
+        const token = await getIdToken(false);
+        if (!token || !active) return;
+        const headers = { Authorization: `Bearer ${token}` };
+
+        const netRes = await fetch('/api/network-info', { headers });
+        if (netRes.ok && active) {
+          const info = (await netRes.json()) as NetworkInfo;
+          setNetworkInfo(info);
         }
-      })
-      .catch(() => {});
+
+        if (!isElectron) {
+          const buildRes = await fetch('/api/desktop/builds', { headers });
+          if (buildRes.ok && active) {
+            const data = (await buildRes.json()) as { builds?: DesktopBuild[] };
+            if (Array.isArray(data.builds)) {
+              setDesktopBuilds(data.builds);
+            }
+          }
+        }
+      } catch {
+        // Ignore network/build discovery errors
+      }
+    })();
     return () => {
       active = false;
     };
@@ -53,7 +79,16 @@ export function MobileSyncModal({
 
   if (!open) return null;
 
-  const shareUrl = typeof window !== 'undefined' ? window.location.href : '';
+  const browserUrl = typeof window !== 'undefined' ? window.location.href : '';
+  const isLocalHost =
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1');
+  const shareUrl =
+    isLocalHost && networkInfo && networkInfo.lanUrls.length > 0
+      ? networkInfo.lanUrls[0]
+      : browserUrl;
+
   const desktopCount = devices.filter((d) => d.deviceType === 'desktop').length;
   const mobileCount = devices.filter((d) => d.deviceType === 'mobile').length;
 
@@ -83,7 +118,7 @@ export function MobileSyncModal({
                 Real-Time Device Sync
               </h2>
               <p className="text-xs text-slate-500">
-                WebSocket live ledger sync across desktop & mobile browsers
+                Live cloud ledger sync across desktop, Vercel &amp; mobile browsers
               </p>
             </div>
           </div>
@@ -131,7 +166,7 @@ export function MobileSyncModal({
                       : 'bg-amber-500'
                   }`}
                 />
-                {connectionStatus === 'connected' ? 'WebSocket Connected' : 'Reconnecting...'}
+                {connectionStatus === 'connected' ? 'Cloud Sync Connected' : 'Reconnecting...'}
               </span>
             </div>
             <div className="flex items-center justify-between">
@@ -151,10 +186,14 @@ export function MobileSyncModal({
           {/* Open on Mobile Instructions */}
           <div className="space-y-2 border-t border-slate-200 pt-3">
             <div className="text-xs font-semibold text-slate-800">
-              Open Companion App on Your Phone
+              {isLocalHost && networkInfo && networkInfo.lanUrls.length > 0
+                ? 'Same-Wi-Fi PC Link (Local Desktop Host)'
+                : 'Open Companion App on Phone & Tablet'}
             </div>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Open this exact URL on your mobile device (or in a narrow window) to add invoices, mark payments, and adjust stock counts with instant two-way sync.
+              {isLocalHost
+                ? 'For Android phone & tablet PWA install plus Google Sign-In away from home, use your HTTPS Cloud Run URL synced to the same Google Sheet.'
+                : 'Open this HTTPS link on your Android phone or tablet (and Windows browser) to install as a standalone app and sync with Google Sheets.'}
             </p>
             <div className="flex items-center gap-2">
               <input
@@ -172,6 +211,12 @@ export function MobileSyncModal({
                 {copied ? 'Copied' : 'Copy Link'}
               </button>
             </div>
+            {isLocalHost && networkInfo && networkInfo.lanUrls.length > 1 && (
+              <div className="text-[11px] text-slate-500">
+                Other adapters:{' '}
+                <span className="font-mono">{networkInfo.lanUrls.slice(1).join(', ')}</span>
+              </div>
+            )}
             <div className="pt-1">
               <PWAInstallButton variant="card" />
             </div>

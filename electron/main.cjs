@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -7,6 +7,7 @@ process.env.LEDGER_EMBEDDED = 'true';
 
 let mainWindow = null;
 let serverHandle = null;
+let localOrigin = null;
 
 const singleInstanceLock = app.requestSingleInstanceLock();
 if (!singleInstanceLock) {
@@ -20,10 +21,11 @@ if (!singleInstanceLock) {
   });
 }
 
-function isOAuthOrAppUrl(targetUrl, localOrigin) {
+function isOAuthOrAppUrl(targetUrl, originUrl) {
+  if (!targetUrl || targetUrl === 'about:blank') return true;
   try {
     const parsed = new URL(targetUrl);
-    if (parsed.origin === localOrigin) return true;
+    if (originUrl && parsed.origin === originUrl) return true;
     const host = parsed.hostname.toLowerCase();
     return (
       host === 'accounts.google.com' ||
@@ -38,6 +40,26 @@ function isOAuthOrAppUrl(targetUrl, localOrigin) {
     return false;
   }
 }
+
+ipcMain.handle('desktop:open-external-auth', async (_event, targetUrl) => {
+  if (typeof targetUrl !== 'string' || !localOrigin) {
+    throw new Error('Desktop server is not ready.');
+  }
+  const parsed = new URL(targetUrl);
+  if (parsed.origin !== localOrigin || !parsed.searchParams.has('desktopAuthNonce')) {
+    throw new Error('Refused to open untrusted desktop auth URL.');
+  }
+  await shell.openExternal(parsed.toString());
+  return true;
+});
+
+ipcMain.handle('desktop:focus-window', () => {
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  }
+  return true;
+});
 
 async function createMainWindow() {
   const { startServer } = require(path.join(
@@ -62,7 +84,11 @@ async function createMainWindow() {
     allowPortFallback: true,
   });
 
-  const localOrigin = `http://localhost:${serverHandle.port}`;
+  localOrigin = `http://localhost:${serverHandle.port}`;
+
+  const windowIconPath = fs.existsSync(path.join(distDir, 'pwa-512x512.png'))
+    ? path.join(distDir, 'pwa-512x512.png')
+    : path.join(__dirname, '..', 'public', 'pwa-512x512.png');
 
   mainWindow = new BrowserWindow({
     width: 1360,
@@ -70,7 +96,7 @@ async function createMainWindow() {
     minWidth: 900,
     minHeight: 620,
     title: 'LedgerSheet — Accounting & Inventory',
-    icon: path.join(__dirname, '..', 'build', 'icon.png'),
+    icon: windowIconPath,
     backgroundColor: '#f8fafc',
     autoHideMenuBar: true,
     webPreferences: {
@@ -136,7 +162,14 @@ async function createMainWindow() {
         },
       };
     }
-    shell.openExternal(url);
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        shell.openExternal(parsed.toString());
+      }
+    } catch {
+      // Ignore malformed external URLs
+    }
     return { action: 'deny' };
   });
 

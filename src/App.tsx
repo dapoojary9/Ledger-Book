@@ -1,10 +1,16 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   BarChart3,
+  Check,
+  ChevronDown,
   FileSpreadsheet,
   LayoutDashboard,
+  LogOut,
+  Menu,
   Package,
+  PanelLeft,
+  PanelLeftClose,
   Plus,
   Receipt,
   Settings,
@@ -13,12 +19,16 @@ import {
   UserCheck,
   Users,
 } from 'lucide-react';
+import {
+  AuthGate,
+  DesktopBrowserAuthHandoff,
+  type AuthPhase,
+} from './components/AuthGate';
 import { ConfirmModal } from './components/ConfirmModal';
 import { CustomersView } from './components/CustomersView';
 import { DashboardView } from './components/DashboardView';
 import { ExpensesSheetView } from './components/ExpensesSheetView';
 import { GoogleSheetsModal } from './components/GoogleSheetsModal';
-import { GoogleSignInButton } from './components/GoogleSignInButton';
 import { InventoryView } from './components/InventoryView';
 import { InvoiceEditorModal } from './components/InvoiceEditorModal';
 import { InvoicePrintModal } from './components/InvoicePrintModal';
@@ -30,12 +40,20 @@ import { ReportsTaxView } from './components/ReportsTaxView';
 import { SettingsView } from './components/SettingsView';
 import { VendorsView } from './components/VendorsView';
 import {
+  cancelDesktopGoogleSignIn,
+  checkFirestoreAuthorizedUser,
   getAccessToken,
+  getIdToken,
   googleSignIn,
+  hasAccessToken,
   initAuth,
+  isElectronDesktop,
   logout,
 } from './services/firebaseAuth';
-import { useRealtimeLedger } from './services/realtimeClient';
+import {
+  clearCachedLedger,
+  useRealtimeLedger,
+} from './services/realtimeClient';
 import type {
   CustomerRecord,
   ExpenseRecord,
@@ -66,7 +84,166 @@ const TAB_LABELS: Record<ActiveTab, string> = {
   settings: 'Invoice Settings',
 };
 
+const VERIFIED_SESSION_CACHE_KEY = 'ledgersheet_verified_session_v1';
+const DEFAULT_PRIMARY_OWNER_EMAIL = 'dapoojary9@gmail.com';
+
+interface CachedVerifiedSession {
+  email: string;
+  isPrimaryOwner: boolean;
+  primaryOwnerEmail: string;
+}
+
+function readCachedVerifiedSession(): CachedVerifiedSession | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(VERIFIED_SESSION_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedVerifiedSession>;
+    if (!parsed || typeof parsed.email !== 'string') return null;
+    return {
+      email: parsed.email.trim().toLowerCase(),
+      isPrimaryOwner: Boolean(parsed.isPrimaryOwner),
+      primaryOwnerEmail:
+        typeof parsed.primaryOwnerEmail === 'string' && parsed.primaryOwnerEmail.trim()
+          ? parsed.primaryOwnerEmail.trim().toLowerCase()
+          : DEFAULT_PRIMARY_OWNER_EMAIL,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedVerifiedSession(session: CachedVerifiedSession) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(VERIFIED_SESSION_CACHE_KEY, JSON.stringify(session));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function clearCachedVerifiedSession() {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(VERIFIED_SESSION_CACHE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
 export default function App() {
+  const desktopAuthNonce = useMemo(() => {
+    if (typeof window === 'undefined' || isElectronDesktop()) return null;
+    const param = new URLSearchParams(window.location.search).get('desktopAuthNonce');
+    return param && param.trim().length > 0 ? param.trim() : null;
+  }, []);
+
+  // Firebase Auth / Owner Allowlist / Google Sheets OAuth state
+  const [authPhase, setAuthPhase] = useState<AuthPhase>('checking');
+  const [user, setUser] = useState<User | null>(null);
+  const [isPrimaryOwner, setIsPrimaryOwner] = useState(false);
+  const [primaryOwnerEmail, setPrimaryOwnerEmail] = useState(DEFAULT_PRIMARY_OWNER_EMAIL);
+  const [hasSheetsToken, setHasSheetsToken] = useState(false);
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const authVerificationSeqRef = useRef(0);
+
+  const verifyOwnerSession = async (targetUser: User | null) => {
+    const seq = ++authVerificationSeqRef.current;
+
+    if (!targetUser) {
+      clearCachedLedger();
+      clearCachedVerifiedSession();
+      setUser(null);
+      setIsPrimaryOwner(false);
+      setPrimaryOwnerEmail(DEFAULT_PRIMARY_OWNER_EMAIL);
+      setHasSheetsToken(false);
+      setAuthError(null);
+      setAuthPhase('unauthenticated');
+      return;
+    }
+
+    setUser(targetUser);
+    setHasSheetsToken(hasAccessToken());
+
+    try {
+      const sessionData = await checkFirestoreAuthorizedUser(targetUser);
+      if (seq !== authVerificationSeqRef.current) return;
+
+      if (sessionData.authorized) {
+        const resolvedPrimaryOwnerEmail = sessionData.primaryOwnerEmail;
+        const resolvedEmail = sessionData.email;
+        const resolvedIsPrimary = sessionData.isPrimaryOwner;
+
+        setIsPrimaryOwner(resolvedIsPrimary);
+        setPrimaryOwnerEmail(resolvedPrimaryOwnerEmail);
+        if (resolvedEmail) {
+          writeCachedVerifiedSession({
+            email: resolvedEmail,
+            isPrimaryOwner: resolvedIsPrimary,
+            primaryOwnerEmail: resolvedPrimaryOwnerEmail,
+          });
+        }
+        setAuthError(null);
+        setAuthPhase('authorized');
+        return;
+      }
+
+      clearCachedLedger();
+      clearCachedVerifiedSession();
+      setIsPrimaryOwner(false);
+      setHasSheetsToken(false);
+      setAuthError(null);
+      setAuthPhase('unauthorized');
+    } catch {
+      if (seq !== authVerificationSeqRef.current) return;
+      // Offline PWA fallback only if previously verified email is signed in and offline
+      const normalizedEmail = targetUser.email?.trim().toLowerCase() || '';
+      const cachedSession = readCachedVerifiedSession();
+      if (
+        typeof navigator !== 'undefined' &&
+        !navigator.onLine &&
+        targetUser.emailVerified &&
+        normalizedEmail &&
+        ((cachedSession && cachedSession.email === normalizedEmail) ||
+          normalizedEmail === DEFAULT_PRIMARY_OWNER_EMAIL)
+      ) {
+        setIsPrimaryOwner(
+          cachedSession && cachedSession.email === normalizedEmail
+            ? cachedSession.isPrimaryOwner
+            : normalizedEmail === DEFAULT_PRIMARY_OWNER_EMAIL
+        );
+        setPrimaryOwnerEmail(
+          cachedSession?.primaryOwnerEmail || DEFAULT_PRIMARY_OWNER_EMAIL
+        );
+        setAuthError(null);
+        setAuthPhase('authorized');
+      } else {
+        setAuthError('Could not verify your account with Cloud Firestore. Check your connection and retry.');
+        setAuthPhase('unauthenticated');
+      }
+    }
+  };
+
+  useEffect(() => {
+    const unsubscribe = initAuth((firebaseUser) => {
+      void verifyOwnerSession(firebaseUser);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  const handleAuthRejected = (status: number) => {
+    if (status === 403) {
+      clearCachedLedger();
+      clearCachedVerifiedSession();
+      setIsPrimaryOwner(false);
+      setHasSheetsToken(false);
+      setAuthPhase('unauthorized');
+    } else if (status === 401) {
+      void verifyOwnerSession(user);
+    }
+  };
+
   const {
     state,
     devices,
@@ -85,19 +262,66 @@ export default function App() {
     deleteCustomer,
     updateSettings,
     importLedgerData,
-  } = useRealtimeLedger();
+    exportLedgerBackup,
+    restoreLedgerBackup,
+    fetchNetworkInfo,
+    addAuthorizedEmail,
+    removeAuthorizedEmail,
+  } = useRealtimeLedger({
+    enabled: authPhase === 'authorized' && !desktopAuthNonce,
+    userEmail: user?.email ?? null,
+    isPrimaryOwner,
+    getIdToken,
+    onAuthRejected: handleAuthRejected,
+  });
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(false);
+  const navMenuRef = useRef<HTMLDivElement | null>(null);
+  const sidebarRef = useRef<HTMLElement | null>(null);
   const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [invoiceEditorOpen, setInvoiceEditorOpen] = useState(false);
   const [editingInvoice, setEditingInvoice] = useState<InvoiceRecord | null>(null);
   const [printInvoiceTarget, setPrintInvoiceTarget] = useState<InvoiceRecord | null>(null);
 
-  // Firebase Auth / Google Sheets OAuth state
-  const [needsAuth, setNeedsAuth] = useState(true);
-  const [user, setUser] = useState<User | null>(null);
-  const [isLoggingIn, setIsLoggingIn] = useState(false);
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        setDesktopSidebarOpen((prev) => !prev);
+      } else if (e.key === 'Escape') {
+        if (mobileMenuOpen) setMobileMenuOpen(false);
+        if (desktopSidebarOpen) setDesktopSidebarOpen(false);
+      }
+    };
+    document.addEventListener('keydown', handleGlobalKeyDown);
+    return () => document.removeEventListener('keydown', handleGlobalKeyDown);
+  }, [mobileMenuOpen, desktopSidebarOpen]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen && !desktopSidebarOpen) return;
+    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node;
+      if (mobileMenuOpen && !navMenuRef.current?.contains(target)) {
+        setMobileMenuOpen(false);
+      }
+      if (
+        desktopSidebarOpen &&
+        !sidebarRef.current?.contains(target) &&
+        !navMenuRef.current?.contains(target)
+      ) {
+        setDesktopSidebarOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+    };
+  }, [mobileMenuOpen, desktopSidebarOpen]);
 
   // Delete confirmation state
   const [deleteTarget, setDeleteTarget] = useState<
@@ -109,36 +333,49 @@ export default function App() {
     | { kind: 'customer'; item: CustomerRecord }
   >(null);
 
-  useEffect(() => {
-    const unsubscribe = initAuth(
-      (authedUser) => {
-        setUser(authedUser);
-        setNeedsAuth(false);
-      },
-      (maybeUser) => {
-        setUser(maybeUser);
-        setNeedsAuth(true);
-      }
-    );
-    return () => unsubscribe();
-  }, []);
-
   const handleGoogleLogin = async (): Promise<string | null> => {
     setIsLoggingIn(true);
+    setAuthError(null);
     try {
       const result = await googleSignIn();
-      setUser(result.user);
-      setNeedsAuth(false);
+      setHasSheetsToken(Boolean(result.accessToken));
+      await verifyOwnerSession(result.user);
       return result.accessToken;
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Google Sign-In was cancelled or failed.';
+      if (msg.includes('auth/unauthorized-domain')) {
+        const host =
+          typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthError(
+          `Domain "${host}" is not allowlisted yet in Firebase Authentication. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains, then sign in again.`
+        );
+      } else {
+        setAuthError(msg);
+      }
+      return null;
     } finally {
       setIsLoggingIn(false);
     }
   };
 
   const handleLogout = async () => {
+    clearCachedLedger();
+    clearCachedVerifiedSession();
     await logout();
     setUser(null);
-    setNeedsAuth(true);
+    setIsPrimaryOwner(false);
+    setPrimaryOwnerEmail(DEFAULT_PRIMARY_OWNER_EMAIL);
+    setHasSheetsToken(false);
+    setAuthError(null);
+    setAuthPhase('unauthenticated');
+    setSheetsModalOpen(false);
+    setSyncModalOpen(false);
+  };
+
+  const handleSwitchAccount = async () => {
+    await handleLogout();
+    await handleGoogleLogin();
   };
 
   const lowStockCount = useMemo(() => {
@@ -178,6 +415,37 @@ export default function App() {
     }
     setDeleteTarget(null);
   };
+
+  if (desktopAuthNonce) {
+    return <DesktopBrowserAuthHandoff nonce={desktopAuthNonce} />;
+  }
+
+  if (authPhase !== 'authorized') {
+    return (
+      <>
+        <AuthGate
+          phase={authPhase}
+          attemptedEmail={user?.email ?? null}
+          errorMessage={authError}
+          isSigningIn={isLoggingIn}
+          onSignIn={() => {
+            void handleGoogleLogin();
+          }}
+          onCancelSignIn={() => {
+            cancelDesktopGoogleSignIn();
+            setIsLoggingIn(false);
+          }}
+          onSwitchAccount={() => {
+            void handleSwitchAccount();
+          }}
+          onRetryVerification={() => {
+            void verifyOwnerSession(user);
+          }}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
 
   if (!state) {
     return (
@@ -229,138 +497,178 @@ export default function App() {
     { id: 'reports', label: 'Reports', icon: BarChart3 },
   ];
 
+  const activeNavItem = navItems.find((item) => item.id === activeTab) || navItems[0];
+  const ActiveNavIcon = activeNavItem.icon;
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 lg:flex">
-      {/* Desktop Left Sidebar (248px) */}
-      <aside className="hidden lg:flex lg:w-[248px] lg:shrink-0 lg:flex-col lg:border-r lg:border-slate-200 lg:bg-white">
-        <div className="flex h-16 items-center border-b border-slate-200 px-6">
-          <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-            LedgerSheet
-          </span>
-        </div>
-
-        <nav className="flex-1 space-y-1 px-3 py-4" aria-label="Primary Sidebar">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`flex w-full items-center justify-between rounded-md px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'bg-teal-50 text-teal-800'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span>{item.label}</span>
-                </span>
-                {item.suffix && (
-                  <span className="font-mono text-xs font-semibold text-amber-700 tabular-nums">
-                    {item.suffix}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Sidebar Sync & Google Workspace Footer */}
-        <div className="space-y-3 border-t border-slate-200 p-4">
-          <button
-            type="button"
-            onClick={() => setSyncModalOpen(true)}
-            className="flex w-full items-center justify-between rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs hover:bg-slate-100"
-          >
-            <span className="flex items-center gap-2 font-medium text-slate-700">
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  connectionStatus === 'connected'
-                    ? 'bg-emerald-500'
-                    : 'bg-amber-500'
-                }`}
-              />
-              Live Device Sync
-            </span>
-            <span className="font-mono text-slate-500 tabular-nums">
-              {devices.length} online
-            </span>
-          </button>
-
-          {needsAuth ? (
-            <div className="space-y-2">
-              <div className="text-[11px] font-medium text-slate-500">
-                Connect Google Sheets
-              </div>
-              <div className="overflow-hidden">
-                <GoogleSignInButton
-                  onClick={() => {
-                    handleGoogleLogin().catch(() => {});
-                  }}
-                  disabled={isLoggingIn}
-                />
-              </div>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setSheetsModalOpen(true)}
-              className="flex w-full items-center justify-between rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              <span className="flex items-center gap-2 truncate">
-                <FileSpreadsheet className="h-3.5 w-3.5 text-teal-700 shrink-0" />
-                <span className="truncate">
-                  {state.settings.linkedSpreadsheetTitle || 'Google Sheets Ready'}
-                </span>
-              </span>
-            </button>
-          )}
-          <PWAInstallButton variant="sidebar" />
-        </div>
-      </aside>
-
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
       {/* Main Content Area */}
-      <div className="flex min-w-0 flex-1 flex-col pb-16 lg:pb-0">
-        {/* Clean Top Header Bar */}
-        <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 sm:px-6 lg:h-16">
+      <div className="flex min-w-0 flex-1 flex-col pb-16 md:pb-0">
+        {/* Top Header Bar */}
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-slate-200 bg-white px-3 sm:px-4">
           <div className="flex items-center gap-3 min-w-0">
-            <span className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 lg:hidden">
-              LedgerSheet
-            </span>
-            <span className="hidden text-sm text-slate-500 lg:inline-flex lg:items-center lg:gap-2 truncate">
-              <span className="font-medium text-slate-900">
+            {/* Top-Left Corner Navigation Trigger (Dropdown on Mobile, VS Code Sidebar Toggle on Tablet & PC) */}
+            <div ref={navMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof window !== 'undefined' && window.innerWidth >= 768) {
+                    setDesktopSidebarOpen((prev) => !prev);
+                  } else {
+                    setMobileMenuOpen((prev) => !prev);
+                  }
+                }}
+                aria-expanded={mobileMenuOpen || desktopSidebarOpen}
+                aria-haspopup="menu"
+                aria-label="Toggle navigation sidebar"
+                title="Toggle Side Bar (Ctrl+B)"
+                className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 sm:px-3 sm:py-2 text-sm font-medium text-slate-800 shadow-xs hover:bg-slate-50 focus:border-teal-700 focus:outline-none whitespace-nowrap shrink-0"
+              >
+                <Menu className="h-4 w-4 text-teal-700 shrink-0 md:hidden" />
+                <PanelLeft className="hidden h-4 w-4 text-teal-700 shrink-0 md:inline-block" />
+                <span className="font-display font-bold tracking-tight text-slate-900">
+                  LedgerSheet
+                </span>
+                <span className="hidden sm:inline text-slate-300" aria-hidden="true">
+                  |
+                </span>
+                <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                  <ActiveNavIcon className="h-3.5 w-3.5 text-teal-700 shrink-0" />
+                  <span>{activeNavItem.label}</span>
+                </span>
+                <ChevronDown
+                  className={`h-4 w-4 text-slate-400 transition-transform duration-150 md:hidden ${
+                    mobileMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {/* Mobile-Only Dropdown Menu (<768px) */}
+              {mobileMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Workspace Sections"
+                  className="md:hidden absolute left-0 top-full mt-1.5 max-h-[calc(100vh-5rem)] w-72 overflow-y-auto rounded-lg border border-slate-200 bg-white py-2 shadow-xl z-50"
+                >
+                  <div className="px-3.5 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 truncate">
+                    {state.settings.businessName}
+                  </div>
+
+                  <div className="space-y-0.5 px-1.5">
+                    {navItems.map((item) => {
+                      const Icon = item.icon;
+                      const active = activeTab === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setActiveTab(item.id);
+                            setMobileMenuOpen(false);
+                          }}
+                          className={`flex w-full items-center justify-between rounded-md px-2.5 py-2 text-sm font-medium transition-colors ${
+                            active
+                              ? 'bg-teal-50 text-teal-800'
+                              : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <Icon
+                              className={`h-4 w-4 shrink-0 ${
+                                active ? 'text-teal-700' : 'text-slate-500'
+                              }`}
+                            />
+                            <span>{item.label}</span>
+                          </span>
+                          <span className="flex items-center gap-2">
+                            {item.suffix && (
+                              <span className="font-mono text-xs font-semibold text-amber-700 tabular-nums">
+                                {item.suffix}
+                              </span>
+                            )}
+                            {active && <Check className="h-3.5 w-3.5 text-teal-700" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="my-2 border-t border-slate-100" />
+
+                  <div className="space-y-2 px-3 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        setSyncModalOpen(true);
+                      }}
+                      className="flex w-full items-center justify-between rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs hover:bg-slate-100"
+                    >
+                      <span className="flex items-center gap-2 font-medium text-slate-700">
+                        <span
+                          className={`h-2 w-2 rounded-full ${
+                            connectionStatus === 'connected'
+                              ? 'bg-emerald-500'
+                              : 'bg-amber-500'
+                          }`}
+                        />
+                        Live Device Sync
+                      </span>
+                      <span className="font-mono text-slate-500 tabular-nums">
+                        {devices.length} online
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        setSheetsModalOpen(true);
+                      }}
+                      className="flex w-full items-center justify-between rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <span className="flex items-center gap-2 truncate">
+                        <FileSpreadsheet className="h-3.5 w-3.5 text-teal-700 shrink-0" />
+                        <span className="truncate">
+                          {state.settings.linkedSpreadsheetTitle || 'Google Sheets'}
+                        </span>
+                      </span>
+                    </button>
+
+                    <PWAInstallButton variant="sidebar" />
+
+                    <div className="flex items-center justify-between gap-2 border-t border-slate-200 pt-2">
+                      <span className="truncate font-mono text-[11px] text-slate-600">
+                        {user?.email}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileMenuOpen(false);
+                          void handleLogout();
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <LogOut className="h-3 w-3" />
+                        Sign out
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <span className="hidden text-sm text-slate-500 md:inline-flex md:items-center md:gap-2 truncate">
+              <span className="font-medium text-slate-900 truncate">
                 {state.settings.businessName}
               </span>
               <span aria-hidden="true">/</span>
-              <span>{TAB_LABELS[activeTab]}</span>
+              <span className="truncate">{TAB_LABELS[activeTab]}</span>
             </span>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setSyncModalOpen(true)}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 lg:hidden"
-              aria-label="Mobile Sync Status"
-            >
-              <Smartphone className="h-3.5 w-3.5 text-teal-700" />
-              <span className="font-mono tabular-nums">{devices.length}</span>
-            </button>
-
-            <PWAInstallButton variant="header" />
-
-            <button
-              type="button"
-              onClick={() => setSheetsModalOpen(true)}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              <FileSpreadsheet className="h-3.5 w-3.5 text-teal-700" />
-              <span className="hidden sm:inline">Google Sheets</span>
-            </button>
-
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => {
@@ -375,26 +683,205 @@ export default function App() {
           </div>
         </header>
 
-        {/* Mobile Sub-nav shortcut for Vendors (since bottom bar has 5 primary tabs) */}
-        <div className="flex items-center gap-2 overflow-x-auto border-b border-slate-200 bg-white px-4 py-2 lg:hidden">
-          {navItems.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setActiveTab(item.id)}
-              className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-medium ${
-                activeTab === item.id
-                  ? 'bg-teal-700 text-white'
-                  : 'bg-slate-100 text-slate-700'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
+        {/* Workspace Shell: Morphing VS Code Icon Rail -> Drawer (>=768px) + Main Content */}
+        <div className="relative flex min-h-0 flex-1 md:pl-12">
+          {/* Unified VS Code Sidebar: Slim Icon Rail when collapsed, full Drawer when expanded */}
+          <aside
+            ref={sidebarRef}
+            aria-label="Workspace Side Bar"
+            className={`hidden md:flex fixed top-14 bottom-0 left-0 z-30 flex-col border-r border-slate-200 transition-[width,background-color,box-shadow] duration-200 ease-out overflow-hidden select-none ${
+              desktopSidebarOpen
+                ? 'w-60 bg-white shadow-xl'
+                : 'w-12 bg-slate-100/95 shadow-none'
+            }`}
+          >
+            {/* Sidebar Header / Toggle Row */}
+            <div className="flex h-9 shrink-0 items-center border-b border-slate-200/80">
+              <button
+                type="button"
+                onClick={() => setDesktopSidebarOpen((prev) => !prev)}
+                title={desktopSidebarOpen ? 'Collapse to Icons (Ctrl+B)' : 'Expand Side Bar (Ctrl+B)'}
+                aria-label={desktopSidebarOpen ? 'Collapse Side Bar' : 'Expand Side Bar'}
+                className="flex h-9 w-12 shrink-0 items-center justify-center text-slate-500 hover:bg-slate-200/60 hover:text-slate-900"
+              >
+                {desktopSidebarOpen ? (
+                  <PanelLeftClose className="h-4 w-4" />
+                ) : (
+                  <PanelLeft className="h-4 w-4" />
+                )}
+              </button>
+              <div
+                className={`flex min-w-0 flex-1 items-center justify-between pr-3 transition-opacity duration-150 ${
+                  desktopSidebarOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                }`}
+              >
+                <span className="truncate text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  {state.settings.businessName}
+                </span>
+              </div>
+            </div>
 
-        {/* Main Viewport */}
-        <main className="mx-auto w-full max-w-[1360px] flex-1 p-4 sm:p-6">
+            {/* All Navigation Icons (Morph cleanly into labeled Drawer rows) */}
+            <nav className="flex-1 overflow-y-auto py-1" aria-label="Sidebar Navigation">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    title={desktopSidebarOpen ? undefined : item.label}
+                    aria-label={item.label}
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      if (!desktopSidebarOpen) {
+                        setDesktopSidebarOpen(true);
+                      }
+                    }}
+                    className={`relative flex h-9 w-full items-center transition-colors ${
+                      active
+                        ? desktopSidebarOpen
+                          ? 'bg-teal-50/90 text-teal-800'
+                          : 'bg-white/80 text-teal-700'
+                        : 'text-slate-600 hover:bg-slate-200/60 hover:text-slate-900'
+                    }`}
+                  >
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-y-1.5 left-0 w-0.5 rounded-r bg-teal-700"
+                      />
+                    )}
+                    <span className="relative flex h-10 w-12 shrink-0 items-center justify-center">
+                      <Icon
+                        className={`h-[18px] w-[18px] shrink-0 ${
+                          active ? 'text-teal-700' : 'text-slate-500'
+                        }`}
+                      />
+                      {!desktopSidebarOpen && item.suffix && (
+                        <span className="absolute right-1.5 top-1.5 flex h-4 min-w-[15px] items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-[9px] font-bold leading-none text-white tabular-nums">
+                          {item.suffix}
+                        </span>
+                      )}
+                    </span>
+                    <span
+                      className={`flex min-w-0 flex-1 items-center justify-between pr-3 whitespace-nowrap transition-opacity duration-150 ${
+                        desktopSidebarOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                      }`}
+                    >
+                      <span className="truncate text-[13px] font-medium">
+                        {item.label}
+                      </span>
+                      {item.suffix && (
+                        <span className="ml-2 rounded-full bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-800 tabular-nums">
+                          {item.suffix}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* Bottom Utility Icons (Turn into full Sync, Sheets & Install controls in Drawer) */}
+            <div className="shrink-0 border-t border-slate-200 bg-slate-50/70 py-1.5">
+              <button
+                type="button"
+                title={
+                  desktopSidebarOpen
+                    ? undefined
+                    : `Live Device Sync (${devices.length} online)`
+                }
+                aria-label="Live Device Sync"
+                onClick={() => {
+                  if (!desktopSidebarOpen) {
+                    setDesktopSidebarOpen(true);
+                  } else {
+                    setDesktopSidebarOpen(false);
+                    setSyncModalOpen(true);
+                  }
+                }}
+                className="flex h-10 w-full items-center text-slate-600 transition-colors hover:bg-slate-200/60 hover:text-slate-900"
+              >
+                <span className="relative flex h-10 w-12 shrink-0 items-center justify-center">
+                  <Smartphone className="h-[18px] w-[18px]" />
+                  <span
+                    className={`absolute right-2.5 top-2 h-2 w-2 rounded-full ring-2 ring-slate-100 ${
+                      connectionStatus === 'connected' ? 'bg-emerald-500' : 'bg-amber-500'
+                    }`}
+                  />
+                </span>
+                <span
+                  className={`flex min-w-0 flex-1 items-center justify-between pr-3 whitespace-nowrap transition-opacity duration-150 ${
+                    desktopSidebarOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                  }`}
+                >
+                  <span className="truncate text-xs font-medium">Live Device Sync</span>
+                  <span className="ml-2 font-mono text-[11px] text-slate-500 tabular-nums">
+                    {devices.length} online
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                title={
+                  desktopSidebarOpen
+                    ? undefined
+                    : state.settings.linkedSpreadsheetTitle || 'Google Sheets'
+                }
+                aria-label="Google Sheets"
+                onClick={() => {
+                  if (!desktopSidebarOpen) {
+                    setDesktopSidebarOpen(true);
+                  } else {
+                    setDesktopSidebarOpen(false);
+                    setSheetsModalOpen(true);
+                  }
+                }}
+                className="flex h-10 w-full items-center text-slate-600 transition-colors hover:bg-slate-200/60 hover:text-slate-900"
+              >
+                <span className="flex h-10 w-12 shrink-0 items-center justify-center">
+                  <FileSpreadsheet className="h-[18px] w-[18px] text-teal-700" />
+                </span>
+                <span
+                  className={`min-w-0 flex-1 truncate pr-3 text-left text-xs font-medium whitespace-nowrap transition-opacity duration-150 ${
+                    desktopSidebarOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                  }`}
+                >
+                  {state.settings.linkedSpreadsheetTitle || 'Google Sheets'}
+                </span>
+              </button>
+
+              {desktopSidebarOpen && (
+                <div className="mt-1 space-y-2 border-t border-slate-200/80 px-2.5 pt-2 pb-1">
+                  <PWAInstallButton variant="sidebar" />
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <span
+                      className="min-w-0 truncate font-mono text-[11px] text-slate-500"
+                      title={user?.email || undefined}
+                    >
+                      {user?.email}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDesktopSidebarOpen(false);
+                        void handleLogout();
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      <LogOut className="h-3 w-3" />
+                      Sign out
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </aside>
+
+          {/* Main Viewport (Tablet-proportioned centered canvas) */}
+          <main className="mx-auto w-full max-w-[960px] min-w-0 flex-1 p-4 sm:p-6">
           {activeTab === 'overview' && (
             <DashboardView
               state={state}
@@ -488,15 +975,26 @@ export default function App() {
           {activeTab === 'settings' && (
             <SettingsView
               settings={state.settings}
+              currentUserEmail={user?.email ?? null}
+              isPrimaryOwner={isPrimaryOwner}
+              primaryOwnerEmail={primaryOwnerEmail}
               onUpdateSettings={updateSettings}
+              onAddAuthorizedEmail={addAuthorizedEmail}
+              onRemoveAuthorizedEmail={removeAuthorizedEmail}
+              onExportBackup={exportLedgerBackup}
+              onRestoreBackup={restoreLedgerBackup}
+              onFetchNetworkInfo={fetchNetworkInfo}
+              onOpenGoogleSheets={() => setSheetsModalOpen(true)}
+              onOpenSyncModal={() => setSyncModalOpen(true)}
             />
           )}
-        </main>
+          </main>
+        </div>
       </div>
 
-      {/* Mobile Bottom Thumb Navigation (<= 56px / <= 15% mobile viewport height) */}
+      {/* Mobile Bottom Thumb Navigation (<768px) */}
       <nav
-        className="fixed inset-x-0 bottom-0 z-30 flex h-14 items-center justify-around border-t border-slate-200 bg-white lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 flex h-14 items-center justify-around border-t border-slate-200 bg-white md:hidden"
         aria-label="Mobile Navigation"
       >
         {mobileTabs.map((tab) => {
@@ -538,7 +1036,7 @@ export default function App() {
         open={sheetsModalOpen}
         onClose={() => setSheetsModalOpen(false)}
         user={user}
-        needsAuth={needsAuth}
+        needsAuth={!hasSheetsToken}
         isLoggingIn={isLoggingIn}
         onGoogleLogin={handleGoogleLogin}
         onLogout={handleLogout}

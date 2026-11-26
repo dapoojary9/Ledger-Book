@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Check, Copy, Download, MonitorDown, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { getIdToken } from '../services/firebaseAuth';
 
 interface DesktopBuild {
   filename: string;
@@ -23,14 +24,22 @@ export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) 
   useEffect(() => {
     if (!showGuide) return;
     let active = true;
-    fetch('/api/desktop/builds')
-      .then((res) => (res.ok ? res.json() : { builds: [] }))
-      .then((data: { builds?: DesktopBuild[] }) => {
+    void (async () => {
+      try {
+        const token = await getIdToken(false);
+        if (!token || !active) return;
+        const res = await fetch('/api/desktop/builds', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as { builds?: DesktopBuild[] };
         if (active && Array.isArray(data.builds)) {
           setDesktopBuilds(data.builds);
         }
-      })
-      .catch(() => {});
+      } catch {
+        // Ignore build lookup failures
+      }
+    })();
     return () => {
       active = false;
     };

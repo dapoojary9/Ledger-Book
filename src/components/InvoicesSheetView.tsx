@@ -448,8 +448,8 @@ export function InvoicesSheetView({
         </div>
 
         {/* Customer & Invoice Header Fields */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6">
-          <div className="lg:col-span-2">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="sm:col-span-2">
             <label className="mb-1 block text-xs font-medium text-slate-600">
               Select Customer
             </label>

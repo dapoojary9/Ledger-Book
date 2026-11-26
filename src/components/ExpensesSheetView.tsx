@@ -172,7 +172,7 @@ export function ExpensesSheetView({
         <h2 className="mb-3 text-sm font-semibold text-slate-900">
           Log Business Expense
         </h2>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-7">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-600">
               Vendor
@@ -206,7 +206,7 @@ export function ExpensesSheetView({
               ))}
             </select>
           </div>
-          <div className="lg:col-span-2">
+          <div className="sm:col-span-2">
             <label className="mb-1 block text-xs font-medium text-slate-600">
               Description
             </label>

@@ -217,10 +217,12 @@ export function GoogleSheetsModal({
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <div>
                     <div className="font-medium text-slate-900">
-                      Connect your Google Account
+                      {user?.email
+                        ? `Authorize Google Sheets for ${user.email}`
+                        : 'Connect your Google Account'}
                     </div>
                     <p className="mt-0.5 text-xs text-slate-600">
-                      Sign in with Google to create or update your accounting spreadsheets.
+                      Grant spreadsheet permission for this browser session to create or sync Google Sheets.
                     </p>
                   </div>
                   <GoogleSignInButton
@@ -230,6 +232,7 @@ export function GoogleSheetsModal({
                       );
                     }}
                     disabled={isLoggingIn}
+                    label={user ? 'Authorize Sheets' : 'Sign in with Google'}
                   />
                 </div>
               ) : (

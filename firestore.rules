@@ -1,0 +1,1010 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() &&
+        request.auth.token.email is string &&
+        request.auth.token.email_verified == true;
+    }
+
+    function callerEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function primaryOwnerEmail() {
+      return 'dapoojary9@gmail.com';
+    }
+
+    function isPrimaryOwner() {
+      return isVerifiedUser() && callerEmail() == primaryOwnerEmail();
+    }
+
+    function isAuthorizedMember() {
+      return isPrimaryOwner() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/access/$(callerEmail())) &&
+        get(/databases/$(database)/documents/access/$(callerEmail())).data.enabled == true
+      );
+    }
+
+    function matchesActiveMemberList(memberEmails) {
+      return isPrimaryOwner() || (
+        exists(/databases/$(database)/documents/settings/main) &&
+        memberEmails == get(/databases/$(database)/documents/settings/main).data.memberEmails
+      );
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailId(emailId) {
+      return emailId is string &&
+        emailId.size() >= 3 &&
+        emailId.size() <= 128 &&
+        emailId.matches('^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$');
+    }
+
+    function isValidMemberEmails(list) {
+      return list is list &&
+        list.size() >= 1 &&
+        list.size() <= 25 &&
+        list[0] is string &&
+        list.hasAll([primaryOwnerEmail()]);
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isNullableString(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidAccessMember(data, emailId) {
+      return data.keys().hasAll([
+          'email',
+          'role',
+          'enabled',
+          'addedBy',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'email',
+          'role',
+          'enabled',
+          'addedBy',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 128 &&
+        data.email == emailId &&
+        data.email != primaryOwnerEmail() &&
+        data.role == 'editor' &&
+        data.enabled is bool &&
+        data.addedBy == primaryOwnerEmail() &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll([
+          'ownerEmail',
+          'memberEmails',
+          'businessName',
+          'defaultTaxRate',
+          'currency',
+          'revision',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerEmail',
+          'memberEmails',
+          'businessName',
+          'businessAddress',
+          'businessPhone',
+          'businessEmail',
+          'companyLogoDataUrl',
+          'gstin',
+          'stateName',
+          'stateCode',
+          'uan',
+          'bankName',
+          'bankBranch',
+          'bankAccountNo',
+          'bankIfsc',
+          'invoiceTitle',
+          'termsConditions',
+          'declarationText',
+          'signatoryLabel',
+          'customerSealLabel',
+          'invoiceFormatting',
+          'defaultTaxRate',
+          'currency',
+          'linkedSpreadsheetId',
+          'linkedSpreadsheetTitle',
+          'lastGoogleSyncAt',
+          'revision',
+          'seeded',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerEmail == primaryOwnerEmail() &&
+        isValidMemberEmails(data.memberEmails) &&
+        data.businessName is string &&
+        data.businessName.size() >= 1 &&
+        data.businessName.size() <= 120 &&
+        isOptionalString(data, 'businessAddress', 400) &&
+        isOptionalString(data, 'businessPhone', 64) &&
+        isOptionalString(data, 'businessEmail', 128) &&
+        isNullableString(data, 'companyLogoDataUrl', 450000) &&
+        isOptionalString(data, 'gstin', 32) &&
+        isOptionalString(data, 'stateName', 64) &&
+        isOptionalString(data, 'stateCode', 16) &&
+        isOptionalString(data, 'uan', 64) &&
+        isOptionalString(data, 'bankName', 120) &&
+        isOptionalString(data, 'bankBranch', 120) &&
+        isOptionalString(data, 'bankAccountNo', 64) &&
+        isOptionalString(data, 'bankIfsc', 32) &&
+        isOptionalString(data, 'invoiceTitle', 64) &&
+        isOptionalString(data, 'termsConditions', 2000) &&
+        isOptionalString(data, 'declarationText', 2000) &&
+        isOptionalString(data, 'signatoryLabel', 120) &&
+        isOptionalString(data, 'customerSealLabel', 120) &&
+        (!('invoiceFormatting' in data) || data.invoiceFormatting is map) &&
+        data.defaultTaxRate is number &&
+        data.defaultTaxRate >= 0 &&
+        data.defaultTaxRate <= 100 &&
+        data.currency is string &&
+        data.currency.size() >= 1 &&
+        data.currency.size() <= 16 &&
+        isNullableString(data, 'linkedSpreadsheetId', 256) &&
+        isNullableString(data, 'linkedSpreadsheetTitle', 256) &&
+        isNullableString(data, 'lastGoogleSyncAt', 64) &&
+        data.revision is number &&
+        data.revision >= 0 &&
+        (!('seeded' in data) || data.seeded is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInvoice(data, docId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerEmail',
+          'memberEmails',
+          'invoiceNumber',
+          'date',
+          'dueDate',
+          'customerName',
+          'description',
+          'amount',
+          'taxRate',
+          'taxAmount',
+          'total',
+          'status',
+          'paidAmount',
+          'updatedAt',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'ownerEmail',
+          'memberEmails',
+          'invoiceNumber',
+          'date',
+          'dueDate',
+          'customerId',
+          'customerName',
+          'buyerAddress',
+          'buyerGstin',
+          'buyerState',
+          'buyerStateCode',
+          'transportMode',
+          'vehicleNumber',
+          'dateOfSupply',
+          'placeOfSupply',
+          'reverseCharge',
+          'forwardingCharges',
+          'description',
+          'items',
+          'amount',
+          'taxRate',
+          'taxAmount',
+          'total',
+          'status',
+          'paidAmount',
+          'paidDate',
+          'updatedAt',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ]) &&
+        data.id == docId &&
+        data.ownerEmail == primaryOwnerEmail() &&
+        isValidMemberEmails(data.memberEmails) &&
+        data.invoiceNumber is string &&
+        data.invoiceNumber.size() >= 1 &&
+        data.invoiceNumber.size() <= 64 &&
+        data.date is string &&
+        data.date.size() >= 4 &&
+        data.date.size() <= 32 &&
+        data.dueDate is string &&
+        data.dueDate.size() >= 4 &&
+        data.dueDate.size() <= 32 &&
+        isOptionalString(data, 'customerId', 128) &&
+        data.customerName is string &&
+        data.customerName.size() >= 1 &&
+        data.customerName.size() <= 200 &&
+        isOptionalString(data, 'buyerAddress', 500) &&
+        isOptionalString(data, 'buyerGstin', 32) &&
+        isOptionalString(data, 'buyerState', 64) &&
+        isOptionalString(data, 'buyerStateCode', 16) &&
+        isOptionalString(data, 'transportMode', 120) &&
+        isOptionalString(data, 'vehicleNumber', 64) &&
+        isOptionalString(data, 'dateOfSupply', 32) &&
+        isOptionalString(data, 'placeOfSupply', 120) &&
+        (!('reverseCharge' in data) || data.reverseCharge in ['No', 'Yes']) &&
+        (!('forwardingCharges' in data) || data.forwardingCharges is number) &&
+        data.description is string &&
+        data.description.size() <= 1000 &&
+        (!('items' in data) || (
+          data.items is list &&
+          data.items.size() <= 200 &&
+          (data.items.size() == 0 || data.items[0] is map)
+        )) &&
+        data.amount is number &&
+        data.taxRate is number &&
+        data.taxAmount is number &&
+        data.total is number &&
+        data.status in ['Paid', 'Pending', 'Overdue', 'Partial'] &&
+        data.paidAmount is number &&
+        isNullableString(data, 'paidDate', 32) &&
+        data.updatedAt is string &&
+        data.updatedAt.size() <= 64 &&
+        data.serverCreatedAt is timestamp &&
+        data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidExpense(data, docId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerEmail',
+          'memberEmails',
+          'expenseNumber',
+          'date',
+          'vendorId',
+          'vendorName',
+          'category',
+          'description',
+          'netAmount',
+          'taxAmount',
+          'totalAmount',
+          'paymentMethod',
+          'taxDeductible',
+          'updatedAt',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'ownerEmail',
+          'memberEmails',
+          'expenseNumber',
+          'date',
+          'vendorId',
+          'vendorName',
+          'category',
+          'description',
+          'netAmount',
+          'taxAmount',
+          'totalAmount',
+          'paymentMethod',
+          'taxDeductible',
+          'updatedAt',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ]) &&
+        data.id == docId &&
+        data.ownerEmail == primaryOwnerEmail() &&
+        isValidMemberEmails(data.memberEmails) &&
+        data.expenseNumber is string &&
+        data.expenseNumber.size() >= 1 &&
+        data.expenseNumber.size() <= 64 &&
+        data.date is string &&
+        data.date.size() >= 4 &&
+        data.date.size() <= 32 &&
+        data.vendorId is string &&
+        data.vendorId.size() <= 128 &&
+        data.vendorName is string &&
+        data.vendorName.size() >= 1 &&
+        data.vendorName.size() <= 200 &&
+        data.category in [
+          'Inventory & COGS',
+          'Payroll & Contractors',
+          'Rent & Utilities',
+          'Software & Tools',
+          'Shipping & Logistics',
+          'Marketing',
+          'Office & Supplies'
+        ] &&
+        data.description is string &&
+        data.description.size() <= 1000 &&
+        data.netAmount is number &&
+        data.taxAmount is number &&
+        data.totalAmount is number &&
+        data.paymentMethod in ['Bank Transfer', 'Corporate Card', 'ACH', 'Cash', 'Check'] &&
+        data.taxDeductible is bool &&
+        data.updatedAt is string &&
+        data.updatedAt.size() <= 64 &&
+        data.serverCreatedAt is timestamp &&
+        data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidInventory(data, docId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerEmail',
+          'memberEmails',
+          'sku',
+          'name',
+          'category',
+          'vendorId',
+          'vendorName',
+          'unitCost',
+          'sellingPrice',
+          'stockQty',
+          'reorderPoint',
+          'unit',
+          'updatedAt',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'ownerEmail',
+          'memberEmails',
+          'sku',
+          'name',
+          'category',
+          'vendorId',
+          'vendorName',
+          'unitCost',
+          'sellingPrice',
+          'stockQty',
+          'reorderPoint',
+          'unit',
+          'updatedAt',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ]) &&
+        data.id == docId &&
+        data.ownerEmail == primaryOwnerEmail() &&
+        isValidMemberEmails(data.memberEmails) &&
+        data.sku is string &&
+        data.sku.size() >= 1 &&
+        data.sku.size() <= 64 &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 200 &&
+        data.category is string &&
+        data.category.size() <= 100 &&
+        data.vendorId is string &&
+        data.vendorId.size() <= 128 &&
+        data.vendorName is string &&
+        data.vendorName.size() <= 200 &&
+        data.unitCost is number &&
+        data.sellingPrice is number &&
+        data.stockQty is number &&
+        data.reorderPoint is number &&
+        data.unit is string &&
+        data.unit.size() <= 32 &&
+        data.updatedAt is string &&
+        data.updatedAt.size() <= 64 &&
+        data.serverCreatedAt is timestamp &&
+        data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidCustomer(data, docId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerEmail',
+          'memberEmails',
+          'name',
+          'contactName',
+          'email',
+          'phone',
+          'address',
+          'gstin',
+          'state',
+          'stateCode',
+          'paymentTerms',
+          'notes',
+          'updatedAt',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'ownerEmail',
+          'memberEmails',
+          'name',
+          'contactName',
+          'email',
+          'phone',
+          'address',
+          'gstin',
+          'state',
+          'stateCode',
+          'paymentTerms',
+          'notes',
+          'updatedAt',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ]) &&
+        data.id == docId &&
+        data.ownerEmail == primaryOwnerEmail() &&
+        isValidMemberEmails(data.memberEmails) &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 200 &&
+        data.contactName is string &&
+        data.contactName.size() <= 160 &&
+        data.email is string &&
+        data.email.size() <= 128 &&
+        data.phone is string &&
+        data.phone.size() <= 64 &&
+        data.address is string &&
+        data.address.size() <= 500 &&
+        data.gstin is string &&
+        data.gstin.size() <= 32 &&
+        data.state is string &&
+        data.state.size() <= 64 &&
+        data.stateCode is string &&
+        data.stateCode.size() <= 16 &&
+        data.paymentTerms in ['Due on Receipt', 'Net 15', 'Net 30', 'Net 45'] &&
+        data.notes is string &&
+        data.notes.size() <= 1000 &&
+        data.updatedAt is string &&
+        data.updatedAt.size() <= 64 &&
+        data.serverCreatedAt is timestamp &&
+        data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidVendor(data, docId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerEmail',
+          'memberEmails',
+          'name',
+          'contactName',
+          'email',
+          'phone',
+          'category',
+          'paymentTerms',
+          'notes',
+          'updatedAt',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'ownerEmail',
+          'memberEmails',
+          'name',
+          'contactName',
+          'email',
+          'phone',
+          'category',
+          'paymentTerms',
+          'notes',
+          'updatedAt',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ]) &&
+        data.id == docId &&
+        data.ownerEmail == primaryOwnerEmail() &&
+        isValidMemberEmails(data.memberEmails) &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 200 &&
+        data.contactName is string &&
+        data.contactName.size() <= 160 &&
+        data.email is string &&
+        data.email.size() <= 128 &&
+        data.phone is string &&
+        data.phone.size() <= 64 &&
+        data.category in [
+          'Inventory & COGS',
+          'Payroll & Contractors',
+          'Rent & Utilities',
+          'Software & Tools',
+          'Shipping & Logistics',
+          'Marketing',
+          'Office & Supplies'
+        ] &&
+        data.paymentTerms in ['Due on Receipt', 'Net 15', 'Net 30', 'Net 45'] &&
+        data.notes is string &&
+        data.notes.size() <= 1000 &&
+        data.updatedAt is string &&
+        data.updatedAt.size() <= 64 &&
+        data.serverCreatedAt is timestamp &&
+        data.serverUpdatedAt is timestamp;
+    }
+
+    match /access/{emailId} {
+      allow get: if isValidEmailId(emailId) && (
+        isPrimaryOwner() || (isVerifiedUser() && callerEmail() == emailId)
+      );
+      allow list: if isPrimaryOwner();
+      allow create: if isPrimaryOwner() &&
+        isValidEmailId(emailId) &&
+        isValidAccessMember(incoming(), emailId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isPrimaryOwner() &&
+        isValidEmailId(emailId) &&
+        isValidAccessMember(incoming(), emailId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'role', 'updatedAt']);
+      allow delete: if isPrimaryOwner() && isValidEmailId(emailId);
+    }
+
+    match /settings/{settingId} {
+      allow get: if settingId == 'main' && isAuthorizedMember();
+      allow list: if isVerifiedUser() && callerEmail() in resource.data.memberEmails;
+      allow create: if settingId == 'main' &&
+        isPrimaryOwner() &&
+        isValidSettings(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if settingId == 'main' &&
+        isAuthorizedMember() &&
+        isValidSettings(incoming()) &&
+        incoming().ownerEmail == existing().ownerEmail &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isPrimaryOwner() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'memberEmails',
+              'businessName',
+              'businessAddress',
+              'businessPhone',
+              'businessEmail',
+              'companyLogoDataUrl',
+              'gstin',
+              'stateName',
+              'stateCode',
+              'uan',
+              'bankName',
+              'bankBranch',
+              'bankAccountNo',
+              'bankIfsc',
+              'invoiceTitle',
+              'termsConditions',
+              'declarationText',
+              'signatoryLabel',
+              'customerSealLabel',
+              'invoiceFormatting',
+              'defaultTaxRate',
+              'currency',
+              'linkedSpreadsheetId',
+              'linkedSpreadsheetTitle',
+              'lastGoogleSyncAt',
+              'revision',
+              'seeded',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            !isPrimaryOwner() &&
+            incoming().memberEmails == existing().memberEmails &&
+            incoming().seeded == existing().seeded &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'businessName',
+              'businessAddress',
+              'businessPhone',
+              'businessEmail',
+              'companyLogoDataUrl',
+              'gstin',
+              'stateName',
+              'stateCode',
+              'uan',
+              'bankName',
+              'bankBranch',
+              'bankAccountNo',
+              'bankIfsc',
+              'invoiceTitle',
+              'termsConditions',
+              'declarationText',
+              'signatoryLabel',
+              'customerSealLabel',
+              'invoiceFormatting',
+              'defaultTaxRate',
+              'currency',
+              'linkedSpreadsheetId',
+              'linkedSpreadsheetTitle',
+              'lastGoogleSyncAt',
+              'revision',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) &&
+        isAuthorizedMember() &&
+        callerEmail() in existing().memberEmails;
+      allow list: if isVerifiedUser() && callerEmail() in resource.data.memberEmails;
+      allow create: if isValidId(invoiceId) &&
+        isAuthorizedMember() &&
+        callerEmail() in incoming().memberEmails &&
+        matchesActiveMemberList(incoming().memberEmails) &&
+        isValidInvoice(incoming(), invoiceId) &&
+        incoming().serverCreatedAt == request.time &&
+        incoming().serverUpdatedAt == request.time;
+      allow update: if isValidId(invoiceId) &&
+        isAuthorizedMember() &&
+        callerEmail() in existing().memberEmails &&
+        isValidInvoice(incoming(), invoiceId) &&
+        incoming().id == existing().id &&
+        incoming().ownerEmail == existing().ownerEmail &&
+        incoming().serverCreatedAt == existing().serverCreatedAt &&
+        incoming().serverUpdatedAt == request.time &&
+        (
+          (
+            isPrimaryOwner() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'memberEmails',
+              'invoiceNumber',
+              'date',
+              'dueDate',
+              'customerId',
+              'customerName',
+              'buyerAddress',
+              'buyerGstin',
+              'buyerState',
+              'buyerStateCode',
+              'transportMode',
+              'vehicleNumber',
+              'dateOfSupply',
+              'placeOfSupply',
+              'reverseCharge',
+              'forwardingCharges',
+              'description',
+              'items',
+              'amount',
+              'taxRate',
+              'taxAmount',
+              'total',
+              'status',
+              'paidAmount',
+              'paidDate',
+              'updatedAt',
+              'serverUpdatedAt'
+            ])
+          ) ||
+          (
+            !isPrimaryOwner() &&
+            incoming().memberEmails == existing().memberEmails &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'invoiceNumber',
+              'date',
+              'dueDate',
+              'customerId',
+              'customerName',
+              'buyerAddress',
+              'buyerGstin',
+              'buyerState',
+              'buyerStateCode',
+              'transportMode',
+              'vehicleNumber',
+              'dateOfSupply',
+              'placeOfSupply',
+              'reverseCharge',
+              'forwardingCharges',
+              'description',
+              'items',
+              'amount',
+              'taxRate',
+              'taxAmount',
+              'total',
+              'status',
+              'paidAmount',
+              'paidDate',
+              'updatedAt',
+              'serverUpdatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(invoiceId) &&
+        isAuthorizedMember() &&
+        callerEmail() in existing().memberEmails;
+    }
+
+    match /expenses/{expenseId} {
+      allow get: if isValidId(expenseId) &&
+        isAuthorizedMember() &&
+        callerEmail() in existing().memberEmails;
+      allow list: if isVerifiedUser() && callerEmail() in resource.data.memberEmails;
+      allow create: if isValidId(expenseId) &&
+        isAuthorizedMember() &&
+        callerEmail() in incoming().memberEmails &&
+        matchesActiveMemberList(incoming().memberEmails) &&
+        isValidExpense(incoming(), expenseId) &&
+        incoming().serverCreatedAt == request.time &&
+        incoming().serverUpdatedAt == request.time;
+      allow update: if isValidId(expenseId) &&
+        isAuthorizedMember() &&
+        callerEmail() in existing().memberEmails &&
+        isValidExpense(incoming(), expenseId) &&
+        incoming().id == existing().id &&
+        incoming().ownerEmail == existing().ownerEmail &&
+        incoming().serverCreatedAt == existing().serverCreatedAt &&
+        incoming().serverUpdatedAt == request.time &&
+        (
+          (
+            isPrimaryOwner() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'memberEmails',
+              'expenseNumber',
+              'date',
+              'vendorId',
+              'vendorName',
+              'category',
+              'description',
+              'netAmount',
+              'taxAmount',
+              'totalAmount',
+              'paymentMethod',
+              'taxDeductible',
+              'updatedAt',
+              'serverUpdatedAt'
+            ])
+          ) ||
+          (
+            !isPrimaryOwner() &&
+            incoming().memberEmails == existing().memberEmails &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'expenseNumber',
+              'date',
+              'vendorId',
+              'vendorName',
+              'category',
+              'description',
+              'netAmount',
+              'taxAmount',
+              'totalAmount',
+              'paymentMethod',
+              'taxDeductible',
+              'updatedAt',
+              'serverUpdatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(expenseId) &&
+        isAuthorizedMember() &&
+        callerEmail() in existing().memberEmails;
+    }
+
+    match /inventory/{itemId} {
+      allow get: if isValidId(itemId) &&
+        isAuthorizedMember() &&
+        callerEmail() in existing().memberEmails;
+      allow list: if isVerifiedUser() && callerEmail() in resource.data.memberEmails;
+      allow create: if isValidId(itemId) &&
+        isAuthorizedMember() &&
+        callerEmail() in incoming().memberEmails &&
+        matchesActiveMemberList(incoming().memberEmails) &&
+        isValidInventory(incoming(), itemId) &&
+        incoming().serverCreatedAt == request.time &&
+        incoming().serverUpdatedAt == request.time;
+      allow update: if isValidId(itemId) &&
+        isAuthorizedMember() &&
+        callerEmail() in existing().memberEmails &&
+        isValidInventory(incoming(), itemId) &&
+        incoming().id == existing().id &&
+        incoming().ownerEmail == existing().ownerEmail &&
+        incoming().serverCreatedAt == existing().serverCreatedAt &&
+        incoming().serverUpdatedAt == request.time &&
+        (
+          (
+            isPrimaryOwner() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'memberEmails',
+              'sku',
+              'name',
+              'category',
+              'vendorId',
+              'vendorName',
+              'unitCost',
+              'sellingPrice',
+              'stockQty',
+              'reorderPoint',
+              'unit',
+              'updatedAt',
+              'serverUpdatedAt'
+            ])
+          ) ||
+          (
+            !isPrimaryOwner() &&
+            incoming().memberEmails == existing().memberEmails &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'sku',
+              'name',
+              'category',
+              'vendorId',
+              'vendorName',
+              'unitCost',
+              'sellingPrice',
+              'stockQty',
+              'reorderPoint',
+              'unit',
+              'updatedAt',
+              'serverUpdatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(itemId) &&
+        isAuthorizedMember() &&
+        callerEmail() in existing().memberEmails;
+    }
+
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) &&
+        isAuthorizedMember() &&
+        callerEmail() in existing().memberEmails;
+      allow list: if isVerifiedUser() && callerEmail() in resource.data.memberEmails;
+      allow create: if isValidId(customerId) &&
+        isAuthorizedMember() &&
+        callerEmail() in incoming().memberEmails &&
+        matchesActiveMemberList(incoming().memberEmails) &&
+        isValidCustomer(incoming(), customerId) &&
+        incoming().serverCreatedAt == request.time &&
+        incoming().serverUpdatedAt == request.time;
+      allow update: if isValidId(customerId) &&
+        isAuthorizedMember() &&
+        callerEmail() in existing().memberEmails &&
+        isValidCustomer(incoming(), customerId) &&
+        incoming().id == existing().id &&
+        incoming().ownerEmail == existing().ownerEmail &&
+        incoming().serverCreatedAt == existing().serverCreatedAt &&
+        incoming().serverUpdatedAt == request.time &&
+        (
+          (
+            isPrimaryOwner() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'memberEmails',
+              'name',
+              'contactName',
+              'email',
+              'phone',
+              'address',
+              'gstin',
+              'state',
+              'stateCode',
+              'paymentTerms',
+              'notes',
+              'updatedAt',
+              'serverUpdatedAt'
+            ])
+          ) ||
+          (
+            !isPrimaryOwner() &&
+            incoming().memberEmails == existing().memberEmails &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'contactName',
+              'email',
+              'phone',
+              'address',
+              'gstin',
+              'state',
+              'stateCode',
+              'paymentTerms',
+              'notes',
+              'updatedAt',
+              'serverUpdatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(customerId) &&
+        isAuthorizedMember() &&
+        callerEmail() in existing().memberEmails;
+    }
+
+    match /vendors/{vendorId} {
+      allow get: if isValidId(vendorId) &&
+        isAuthorizedMember() &&
+        callerEmail() in existing().memberEmails;
+      allow list: if isVerifiedUser() && callerEmail() in resource.data.memberEmails;
+      allow create: if isValidId(vendorId) &&
+        isAuthorizedMember() &&
+        callerEmail() in incoming().memberEmails &&
+        matchesActiveMemberList(incoming().memberEmails) &&
+        isValidVendor(incoming(), vendorId) &&
+        incoming().serverCreatedAt == request.time &&
+        incoming().serverUpdatedAt == request.time;
+      allow update: if isValidId(vendorId) &&
+        isAuthorizedMember() &&
+        callerEmail() in existing().memberEmails &&
+        isValidVendor(incoming(), vendorId) &&
+        incoming().id == existing().id &&
+        incoming().ownerEmail == existing().ownerEmail &&
+        incoming().serverCreatedAt == existing().serverCreatedAt &&
+        incoming().serverUpdatedAt == request.time &&
+        (
+          (
+            isPrimaryOwner() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'memberEmails',
+              'name',
+              'contactName',
+              'email',
+              'phone',
+              'category',
+              'paymentTerms',
+              'notes',
+              'updatedAt',
+              'serverUpdatedAt'
+            ])
+          ) ||
+          (
+            !isPrimaryOwner() &&
+            incoming().memberEmails == existing().memberEmails &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'contactName',
+              'email',
+              'phone',
+              'category',
+              'paymentTerms',
+              'notes',
+              'updatedAt',
+              'serverUpdatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(vendorId) &&
+        isAuthorizedMember() &&
+        callerEmail() in existing().memberEmails;
+    }
+
+    match /test/{docId} {
+      allow get: if docId == 'connection' && isVerifiedUser();
+      allow list, create, update, delete: if false;
+    }
+  }
+}

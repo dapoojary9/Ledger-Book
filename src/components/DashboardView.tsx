@@ -123,7 +123,7 @@ export function DashboardView({
     <div className="space-y-6">
       {/* KPI Summary Strip */}
       <section aria-label="Key Financial Metrics">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div className="rounded-lg border border-slate-200 bg-white p-5">
             <div className="flex items-center justify-between text-xs font-medium text-slate-500">
               <span>Net Profit ({basis === 'cash' ? 'Cash' : 'Accrual'})</span>
@@ -205,10 +205,10 @@ export function DashboardView({
         </div>
       </section>
 
-      {/* Main Analytics Split: Income vs Expense Trends + Expense Category Breakdown */}
-      <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      {/* Main Analytics Stack: Income vs Expense Trends + Expense Category Breakdown */}
+      <section className="grid grid-cols-1 gap-6">
         {/* Income & Expense Trend Chart */}
-        <div className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-7">
+        <div className="rounded-lg border border-slate-200 bg-white p-5">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
             <div>
               <h2 className="text-base font-semibold text-slate-900">
@@ -290,10 +290,10 @@ export function DashboardView({
               )}
 
               {/* Crisp Responsive SVG Bar + Line Chart */}
-              <div className="w-full overflow-x-auto">
+              <div className="w-full">
                 <svg
                   viewBox="0 0 640 240"
-                  className="h-56 w-full min-w-[460px]"
+                  className="h-56 w-full"
                   role="img"
                   aria-label="Monthly Income vs Expenses Chart"
                 >
@@ -445,7 +445,7 @@ export function DashboardView({
         </div>
 
         {/* Expense Categories Visualization */}
-        <div className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-5">
+        <div className="rounded-lg border border-slate-200 bg-white p-5">
           <div className="flex items-center justify-between border-b border-slate-200 pb-4">
             <div>
               <h2 className="text-base font-semibold text-slate-900">
@@ -515,9 +515,9 @@ export function DashboardView({
       </section>
 
       {/* Operational Action Queues: Low-Inventory Alerts & Payment Tracking */}
-      <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      <section className="grid grid-cols-1 gap-6">
         {/* Low-Inventory Alerts */}
-        <div className="rounded-lg border border-slate-200 bg-white lg:col-span-6">
+        <div className="rounded-lg border border-slate-200 bg-white">
           <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
             <div>
               <h2 className="text-base font-semibold text-slate-900">
@@ -589,7 +589,7 @@ export function DashboardView({
         </div>
 
         {/* Unpaid & Overdue Invoices */}
-        <div className="rounded-lg border border-slate-200 bg-white lg:col-span-6">
+        <div className="rounded-lg border border-slate-200 bg-white">
           <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
             <div>
               <h2 className="text-base font-semibold text-slate-900">

@@ -122,8 +122,8 @@ export function VendorsView({
         <h2 className="mb-3 text-sm font-semibold text-slate-900">
           Add Vendor / Supplier
         </h2>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6">
-          <div className="lg:col-span-2">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
             <label className="mb-1 block text-xs font-medium text-slate-600">
               Vendor Name
             </label>

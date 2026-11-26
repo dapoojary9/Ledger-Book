@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -15,11 +16,196 @@ import type {
   VendorRecord,
   WsServerMessage,
 } from './src/types/accounting.ts';
+import firebaseConfig from './firebase-applet-config.json';
 
 const DEFAULT_PORT = Number(process.env.PORT || 3000);
 const DEFAULT_DATA_DIR = process.env.LEDGER_DATA_DIR
   ? path.resolve(process.env.LEDGER_DATA_DIR)
   : path.resolve(process.cwd(), '.data');
+const FIREBASE_PROJECT_ID =
+  process.env.FIREBASE_PROJECT_ID || firebaseConfig.projectId;
+const ALLOWED_OWNER_EMAIL = (
+  process.env.ALLOWED_OWNER_EMAIL || 'dapoojary9@gmail.com'
+)
+  .trim()
+  .toLowerCase();
+
+const FIREBASE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+let cachedCerts: Record<string, string> = {};
+let cachedCertsExpiresAt = 0;
+let certsFetchPromise: Promise<Record<string, string>> | null = null;
+
+async function getFirebasePublicCerts(
+  forceRefresh = false
+): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (!forceRefresh && now < cachedCertsExpiresAt && Object.keys(cachedCerts).length > 0) {
+    return cachedCerts;
+  }
+  if (!forceRefresh && certsFetchPromise) {
+    return certsFetchPromise;
+  }
+
+  certsFetchPromise = (async () => {
+    const res = await fetch(FIREBASE_CERTS_URL);
+    if (!res.ok) {
+      throw new Error(`Failed to fetch Firebase signing certificates (${res.status})`);
+    }
+    const cacheControl = res.headers.get('cache-control') || '';
+    const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+    const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
+    const certs = (await res.json()) as Record<string, string>;
+    cachedCerts = certs;
+    cachedCertsExpiresAt = Date.now() + Math.max(60, maxAgeSec) * 1000;
+    return certs;
+  })();
+
+  try {
+    return await certsFetchPromise;
+  } finally {
+    certsFetchPromise = null;
+  }
+}
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function normalizeEmail(input: unknown): string {
+  return typeof input === 'string' ? input.trim().toLowerCase() : '';
+}
+
+function sanitizeAuthorizedEmails(list: unknown): string[] {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set<string>();
+  for (const item of list) {
+    const email = normalizeEmail(item);
+    if (email && EMAIL_REGEX.test(email) && email !== ALLOWED_OWNER_EMAIL) {
+      seen.add(email);
+    }
+  }
+  return Array.from(seen).sort();
+}
+
+interface VerifiedOwnerResult {
+  ok: true;
+  email: string;
+  uid: string;
+  isPrimaryOwner: boolean;
+}
+
+interface RejectedAuthResult {
+  ok: false;
+  status: 401 | 403;
+  error: string;
+}
+
+async function verifyOwnerFirebaseToken(
+  token: string | null | undefined,
+  authorizedEmails: readonly string[] = [],
+  skipAllowlistCheck = false
+): Promise<VerifiedOwnerResult | RejectedAuthResult> {
+  if (!token || typeof token !== 'string') {
+    return { ok: false, status: 401, error: 'Authentication required.' };
+  }
+
+  const parts = token.split('.');
+  if (parts.length !== 3) {
+    return { ok: false, status: 401, error: 'Invalid authentication token format.' };
+  }
+
+  const [headerB64, payloadB64, signatureB64] = parts;
+  let header: { alg?: string; kid?: string };
+  let payload: {
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    email?: string;
+    email_verified?: boolean;
+  };
+
+  try {
+    header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
+    payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+  } catch {
+    return { ok: false, status: 401, error: 'Malformed authentication token.' };
+  }
+
+  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
+    return { ok: false, status: 401, error: 'Unsupported token signature algorithm.' };
+  }
+
+  let certs: Record<string, string>;
+  try {
+    certs = await getFirebasePublicCerts(false);
+    if (!certs[header.kid]) {
+      certs = await getFirebasePublicCerts(true);
+    }
+  } catch (err) {
+    console.error('Auth certificate fetch error:', err);
+    return { ok: false, status: 401, error: 'Unable to verify authentication token right now.' };
+  }
+
+  const pem = certs[header.kid];
+  if (!pem) {
+    return { ok: false, status: 401, error: 'Unknown token signing key.' };
+  }
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+
+  let signatureValid = false;
+  try {
+    signatureValid = verifier.verify(pem, Buffer.from(signatureB64, 'base64url'));
+  } catch {
+    signatureValid = false;
+  }
+  if (!signatureValid) {
+    return { ok: false, status: 401, error: 'Invalid token signature.' };
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (
+    payload.aud !== FIREBASE_PROJECT_ID ||
+    payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}` ||
+    typeof payload.sub !== 'string' ||
+    !payload.sub ||
+    typeof payload.exp !== 'number' ||
+    payload.exp <= nowSec ||
+    typeof payload.iat !== 'number' ||
+    payload.iat > nowSec + 300
+  ) {
+    return { ok: false, status: 401, error: 'Session expired or invalid for this application.' };
+  }
+
+  const email = typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '';
+  const isPrimaryOwner = email === ALLOWED_OWNER_EMAIL;
+  const isAuthorizedSecondary = authorizedEmails.some(
+    (allowed) => allowed.trim().toLowerCase() === email
+  );
+  if (
+    !email ||
+    payload.email_verified !== true ||
+    (!skipAllowlistCheck && !isPrimaryOwner && !isAuthorizedSecondary)
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Access restricted to authorized accounts.',
+    };
+  }
+
+  return { ok: true, email, uid: payload.sub, isPrimaryOwner };
+}
+
+function extractBearerToken(authHeader: string | undefined): string | null {
+  if (!authHeader) return null;
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : null;
+}
 
 function createInitialCustomers(now: string): CustomerRecord[] {
   return [
@@ -831,6 +1017,19 @@ function loadState(dataDir = DEFAULT_DATA_DIR): LedgerState {
           parsed.customers = seeded;
           dirty = true;
         }
+        if (parsed.settings) {
+          const cleanEmails = sanitizeAuthorizedEmails(parsed.settings.authorizedEmails);
+          const prevEmails = Array.isArray(parsed.settings.authorizedEmails)
+            ? parsed.settings.authorizedEmails
+            : [];
+          if (
+            cleanEmails.length !== prevEmails.length ||
+            cleanEmails.some((e, i) => e !== prevEmails[i])
+          ) {
+            parsed.settings.authorizedEmails = cleanEmails;
+            dirty = true;
+          }
+        }
         if (dirty) {
           saveState(parsed, dataDir);
         }
@@ -868,6 +1067,7 @@ export interface ServerOptions {
 
 export async function startServer(options: ServerOptions = {}) {
   const port = options.port ?? DEFAULT_PORT;
+  let boundPort = port;
   const host = options.host ?? '0.0.0.0';
   const dataDir = options.dataDir ? path.resolve(options.dataDir) : DEFAULT_DATA_DIR;
   const distDir = options.distDir
@@ -875,30 +1075,55 @@ export async function startServer(options: ServerOptions = {}) {
     : process.env.LEDGER_DIST_DIR
       ? path.resolve(process.env.LEDGER_DIST_DIR)
       : path.resolve(process.cwd(), 'dist');
+  const releaseDir = path.resolve(process.cwd(), 'release');
   const isProduction = options.isProduction ?? process.env.NODE_ENV === 'production';
 
   const app = express();
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '10mb' }));
 
   const state = loadState(dataDir);
   const persistState = (nextState: LedgerState) => saveState(nextState, dataDir);
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
 
+  const clients = new Map<WebSocket, ConnectedDevice>();
+  const clientEmails = new Map<WebSocket, string>();
+
   server.on('upgrade', (req, socket, head) => {
-    try {
-      const pathname = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`).pathname;
-      if (pathname === '/ws') {
+    void (async () => {
+      try {
+        const parsedUrl = new URL(
+          req.url || '/',
+          `http://${req.headers.host || 'localhost'}`
+        );
+        if (parsedUrl.pathname !== '/ws') {
+          return;
+        }
+        const token =
+          parsedUrl.searchParams.get('token') ||
+          extractBearerToken(req.headers.authorization);
+        const authResult = await verifyOwnerFirebaseToken(
+          token,
+          state.settings.authorizedEmails || []
+        );
+        if (!authResult.ok) {
+          socket.write(
+            `HTTP/1.1 ${authResult.status} ${
+              authResult.status === 403 ? 'Forbidden' : 'Unauthorized'
+            }\r\nConnection: close\r\n\r\n`
+          );
+          socket.destroy();
+          return;
+        }
         wss.handleUpgrade(req, socket, head, (ws) => {
+          clientEmails.set(ws, authResult.email);
           wss.emit('connection', ws, req);
         });
+      } catch {
+        socket.destroy();
       }
-    } catch {
-      socket.destroy();
-    }
+    })();
   });
-
-  const clients = new Map<WebSocket, ConnectedDevice>();
 
   function getDevicesList(): ConnectedDevice[] {
     return Array.from(clients.values());
@@ -952,13 +1177,244 @@ export async function startServer(options: ServerOptions = {}) {
 
     ws.on('close', () => {
       clients.delete(ws);
+      clientEmails.delete(ws);
       broadcast({ type: 'presence:update', devices: getDevicesList() });
     });
   });
 
   // REST API endpoints (server-authoritative source of truth)
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, revision: state.revision, devices: getDevicesList().length });
+    res.json({ ok: true });
+  });
+
+  // Loopback-only, embedded-desktop-only system-browser OAuth handoff
+  const desktopAuthSessions = new Map<
+    string,
+    {
+      status: 'pending' | 'ready';
+      expiresAt: number;
+      googleIdToken?: string;
+      accessToken?: string;
+    }
+  >();
+
+  const pruneDesktopAuthSessions = () => {
+    const now = Date.now();
+    for (const [key, value] of desktopAuthSessions.entries()) {
+      if (now > value.expiresAt) {
+        desktopAuthSessions.delete(key);
+      }
+    }
+  };
+
+  const isLoopbackClient = (req: express.Request): boolean => {
+    const remote = req.socket.remoteAddress || '';
+    return remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+  };
+
+  app.post('/desktop-auth/start', (req, res) => {
+    if (process.env.LEDGER_EMBEDDED !== 'true' || !isLoopbackClient(req)) {
+      res.status(403).json({ error: 'Desktop auth handoff is only available locally in the desktop app.' });
+      return;
+    }
+    pruneDesktopAuthSessions();
+    const nonce = crypto.randomBytes(24).toString('hex');
+    desktopAuthSessions.set(nonce, {
+      status: 'pending',
+      expiresAt: Date.now() + 3 * 60 * 1000,
+    });
+    res.json({
+      nonce,
+      authUrl: `http://localhost:${boundPort}/?desktopAuthNonce=${nonce}`,
+    });
+  });
+
+  app.get('/desktop-auth/status', (req, res) => {
+    if (process.env.LEDGER_EMBEDDED !== 'true' || !isLoopbackClient(req)) {
+      res.status(403).json({ error: 'Desktop auth handoff is only available locally in the desktop app.' });
+      return;
+    }
+    pruneDesktopAuthSessions();
+    const nonce = typeof req.query.nonce === 'string' ? req.query.nonce : '';
+    const session = desktopAuthSessions.get(nonce);
+    if (!session) {
+      res.json({ status: 'expired' });
+      return;
+    }
+    if (session.status !== 'ready') {
+      res.json({ status: 'pending' });
+      return;
+    }
+    desktopAuthSessions.delete(nonce);
+    res.json({
+      status: 'ready',
+      googleIdToken: session.googleIdToken || null,
+      accessToken: session.accessToken || null,
+    });
+  });
+
+  app.post('/desktop-auth/complete', async (req, res) => {
+    if (process.env.LEDGER_EMBEDDED !== 'true' || !isLoopbackClient(req)) {
+      res.status(403).json({ error: 'Desktop auth handoff is only available locally in the desktop app.' });
+      return;
+    }
+    pruneDesktopAuthSessions();
+    const bearer = extractBearerToken(req.headers.authorization);
+    const authResult = await verifyOwnerFirebaseToken(
+      bearer,
+      state.settings.authorizedEmails || [],
+      true
+    );
+    if (!authResult.ok) {
+      res.status(authResult.status).json({ error: authResult.error });
+      return;
+    }
+
+    const body = req.body as {
+      nonce?: unknown;
+      googleIdToken?: unknown;
+      accessToken?: unknown;
+    };
+    const nonce = typeof body.nonce === 'string' ? body.nonce : '';
+    const googleIdToken =
+      typeof body.googleIdToken === 'string' && body.googleIdToken.length > 0
+        ? body.googleIdToken
+        : undefined;
+    const accessToken =
+      typeof body.accessToken === 'string' && body.accessToken.length > 0
+        ? body.accessToken
+        : undefined;
+
+    const session = desktopAuthSessions.get(nonce);
+    if (!session || session.status !== 'pending') {
+      res.status(400).json({ error: 'Desktop sign-in session expired or already used.' });
+      return;
+    }
+    if (!googleIdToken && !accessToken) {
+      res.status(400).json({ error: 'Missing Google sign-in credentials.' });
+      return;
+    }
+
+    desktopAuthSessions.set(nonce, {
+      status: 'ready',
+      expiresAt: session.expiresAt,
+      googleIdToken,
+      accessToken,
+    });
+    res.json({ ok: true });
+  });
+
+  app.use('/api', async (req, res, next) => {
+    const token = extractBearerToken(req.headers.authorization);
+    const authResult = await verifyOwnerFirebaseToken(
+      token,
+      state.settings.authorizedEmails || []
+    );
+    if (!authResult.ok) {
+      res.status(authResult.status).json({ error: authResult.error });
+      return;
+    }
+    res.locals.ownerEmail = authResult.email;
+    res.locals.ownerUid = authResult.uid;
+    res.locals.isPrimaryOwner = authResult.isPrimaryOwner;
+    next();
+  });
+
+  app.get('/api/auth/session', (_req, res) => {
+    res.json({
+      authorized: true,
+      email: res.locals.ownerEmail as string,
+      isPrimaryOwner: Boolean(res.locals.isPrimaryOwner),
+      primaryOwnerEmail: ALLOWED_OWNER_EMAIL,
+    });
+  });
+
+  // Authorized email access management (Primary Owner only for mutations)
+  app.get('/api/access/emails', (_req, res) => {
+    res.json({
+      primaryOwnerEmail: ALLOWED_OWNER_EMAIL,
+      authorizedEmails: sanitizeAuthorizedEmails(state.settings.authorizedEmails),
+      isPrimaryOwner: Boolean(res.locals.isPrimaryOwner),
+    });
+  });
+
+  app.post('/api/access/emails', (req, res) => {
+    if (!res.locals.isPrimaryOwner) {
+      res.status(403).json({ error: 'Only the primary owner can grant access.' });
+      return;
+    }
+    const rawEmail = (req.body as { email?: unknown } | null)?.email;
+    const email = normalizeEmail(rawEmail);
+    if (!email || !EMAIL_REGEX.test(email)) {
+      res.status(400).json({ error: 'Please enter a valid Google email address.' });
+      return;
+    }
+    if (email === ALLOWED_OWNER_EMAIL) {
+      res.status(400).json({ error: 'Primary owner already has permanent access.' });
+      return;
+    }
+
+    const current = sanitizeAuthorizedEmails(state.settings.authorizedEmails);
+    if (current.includes(email)) {
+      res.status(400).json({ error: 'This email address already has access.' });
+      return;
+    }
+
+    const nextEmails = sanitizeAuthorizedEmails([...current, email]);
+    state.settings = { ...state.settings, authorizedEmails: nextEmails };
+    state.revision += 1;
+    persistState(state);
+    broadcast({ type: 'settings:update', settings: state.settings, revision: state.revision });
+    res.json({
+      primaryOwnerEmail: ALLOWED_OWNER_EMAIL,
+      authorizedEmails: nextEmails,
+      revision: state.revision,
+    });
+  });
+
+  app.delete('/api/access/emails/:email', (req, res) => {
+    if (!res.locals.isPrimaryOwner) {
+      res.status(403).json({ error: 'Only the primary owner can revoke access.' });
+      return;
+    }
+    let decoded = '';
+    try {
+      decoded = decodeURIComponent(req.params.email || '');
+    } catch {
+      decoded = req.params.email || '';
+    }
+    const targetEmail = normalizeEmail(decoded);
+    if (!targetEmail || targetEmail === ALLOWED_OWNER_EMAIL) {
+      res.status(400).json({ error: 'Primary owner access cannot be removed.' });
+      return;
+    }
+
+    const current = sanitizeAuthorizedEmails(state.settings.authorizedEmails);
+    const nextEmails = current.filter((item) => item !== targetEmail);
+    if (nextEmails.length !== current.length) {
+      state.settings = { ...state.settings, authorizedEmails: nextEmails };
+      state.revision += 1;
+      persistState(state);
+
+      // Immediately close any active WebSocket connections belonging to the revoked email
+      for (const [ws, socketEmail] of clientEmails.entries()) {
+        if (socketEmail === targetEmail) {
+          try {
+            ws.close(4003, 'Access revoked by primary owner');
+          } catch {
+            // Ignore close errors
+          }
+        }
+      }
+
+      broadcast({ type: 'settings:update', settings: state.settings, revision: state.revision });
+    }
+
+    res.json({
+      primaryOwnerEmail: ALLOWED_OWNER_EMAIL,
+      authorizedEmails: nextEmails,
+      revision: state.revision,
+    });
   });
 
   app.get('/api/ledger', (_req, res) => {
@@ -1115,29 +1571,211 @@ export async function startServer(options: ServerOptions = {}) {
     res.json({ ok: true, revision: state.revision });
   });
 
-  // Settings
+  // Settings (preserve access allowlist — managed strictly via /api/access/emails)
   app.put('/api/settings', (req, res) => {
-    const body = req.body as Partial<BusinessSettings>;
-    state.settings = { ...state.settings, ...body };
+    const { authorizedEmails: _ignored, ...safeBody } = (req.body || {}) as Partial<BusinessSettings>;
+    state.settings = {
+      ...state.settings,
+      ...safeBody,
+      authorizedEmails: sanitizeAuthorizedEmails(state.settings.authorizedEmails),
+    };
     state.revision += 1;
     persistState(state);
     broadcast({ type: 'settings:update', settings: state.settings, revision: state.revision });
     res.json({ settings: state.settings, revision: state.revision });
   });
 
-  // Bulk import / sync replace (e.g. pulling from Google Sheets)
-  app.post('/api/ledger/import', (req, res) => {
-    const incoming = req.body as Partial<LedgerState>;
-    if (Array.isArray(incoming.invoices)) state.invoices = incoming.invoices;
-    if (Array.isArray(incoming.expenses)) state.expenses = incoming.expenses;
-    if (Array.isArray(incoming.inventory)) state.inventory = incoming.inventory;
-    if (Array.isArray(incoming.vendors)) state.vendors = incoming.vendors;
-    if (Array.isArray(incoming.customers)) state.customers = incoming.customers;
-    if (incoming.settings) state.settings = { ...state.settings, ...incoming.settings };
+  const isPlainRecord = (val: unknown): val is Record<string, unknown> =>
+    Boolean(val && typeof val === 'object' && !Array.isArray(val));
+
+  const isRecordArray = (val: unknown): val is Record<string, unknown>[] =>
+    Array.isArray(val) && val.every((item) => isPlainRecord(item));
+
+  const applyLedgerSnapshot = (
+    rawBody: unknown,
+    requireCoreCollections: boolean,
+    allowAccessListRestore = false
+  ): { ok: true } | { ok: false; error: string } => {
+    if (!isPlainRecord(rawBody)) {
+      return { ok: false, error: 'Backup payload must be a JSON object.' };
+    }
+
+    const candidate = isPlainRecord(rawBody.state) ? rawBody.state : rawBody;
+    const hasAnyKey =
+      'invoices' in candidate ||
+      'expenses' in candidate ||
+      'inventory' in candidate ||
+      'vendors' in candidate ||
+      'customers' in candidate ||
+      'settings' in candidate;
+
+    if (!hasAnyKey) {
+      return { ok: false, error: 'Backup payload does not contain ledger data.' };
+    }
+
+    if (requireCoreCollections) {
+      if (!isRecordArray(candidate.invoices) || !isRecordArray(candidate.expenses)) {
+        return {
+          ok: false,
+          error: 'Backup file must include valid invoices and expenses arrays.',
+        };
+      }
+    }
+
+    if ('invoices' in candidate && candidate.invoices !== undefined && !isRecordArray(candidate.invoices)) {
+      return { ok: false, error: 'Invalid invoices collection in payload.' };
+    }
+    if ('expenses' in candidate && candidate.expenses !== undefined && !isRecordArray(candidate.expenses)) {
+      return { ok: false, error: 'Invalid expenses collection in payload.' };
+    }
+    if ('inventory' in candidate && candidate.inventory !== undefined && !isRecordArray(candidate.inventory)) {
+      return { ok: false, error: 'Invalid inventory collection in payload.' };
+    }
+    if ('vendors' in candidate && candidate.vendors !== undefined && !isRecordArray(candidate.vendors)) {
+      return { ok: false, error: 'Invalid vendors collection in payload.' };
+    }
+    if ('customers' in candidate && candidate.customers !== undefined && !isRecordArray(candidate.customers)) {
+      return { ok: false, error: 'Invalid customers collection in payload.' };
+    }
+    if ('settings' in candidate && candidate.settings !== undefined && !isPlainRecord(candidate.settings)) {
+      return { ok: false, error: 'Invalid settings object in payload.' };
+    }
+
+    if (Array.isArray(candidate.invoices)) {
+      state.invoices = candidate.invoices as unknown as InvoiceRecord[];
+    }
+    if (Array.isArray(candidate.expenses)) {
+      state.expenses = candidate.expenses as unknown as ExpenseRecord[];
+    }
+    if (Array.isArray(candidate.inventory)) {
+      state.inventory = candidate.inventory as unknown as InventoryItem[];
+    }
+    if (Array.isArray(candidate.vendors)) {
+      state.vendors = candidate.vendors as unknown as VendorRecord[];
+    }
+    if (Array.isArray(candidate.customers)) {
+      state.customers = candidate.customers as unknown as CustomerRecord[];
+    }
+    if (isPlainRecord(candidate.settings)) {
+      const existingEmails = sanitizeAuthorizedEmails(state.settings.authorizedEmails);
+      const { authorizedEmails: incomingEmails, ...safeSettings } =
+        candidate.settings as Partial<BusinessSettings>;
+      state.settings = {
+        ...state.settings,
+        ...safeSettings,
+        authorizedEmails: allowAccessListRestore
+          ? sanitizeAuthorizedEmails(incomingEmails ?? existingEmails)
+          : existingEmails,
+      };
+    }
+
     state.revision += 1;
     persistState(state);
     broadcast({ type: 'sync:state', state, devices: getDevicesList() });
+    return { ok: true };
+  };
+
+  // Bulk import / sync replace (e.g. pulling from Google Sheets)
+  app.post('/api/ledger/import', (req, res) => {
+    const result = applyLedgerSnapshot(req.body, false, false);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
     res.json({ state, revision: state.revision });
+  });
+
+  // Portable full JSON backup export (no OAuth secrets)
+  app.get('/api/ledger/backup', (_req, res) => {
+    res.json({
+      exportedAt: new Date().toISOString(),
+      app: 'LedgerSheet',
+      version: 1,
+      state,
+    });
+  });
+
+  // Validated full JSON backup restore (only primary owner may overwrite access allowlist)
+  app.post('/api/ledger/restore', (req, res) => {
+    const result = applyLedgerSnapshot(
+      req.body,
+      true,
+      Boolean(res.locals.isPrimaryOwner)
+    );
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ state, revision: state.revision });
+  });
+
+  // LAN discovery & embedded desktop host details (authenticated)
+  app.get('/api/network-info', (_req, res) => {
+    const interfaces = os.networkInterfaces();
+    const lanIps = new Set<string>();
+    for (const entries of Object.values(interfaces)) {
+      if (!entries) continue;
+      for (const entry of entries) {
+        if (entry.family === 'IPv4' && !entry.internal && entry.address) {
+          lanIps.add(entry.address);
+        }
+      }
+    }
+    const lanUrls = Array.from(lanIps).map((ip) => `http://${ip}:${boundPort}`);
+    res.json({
+      port: boundPort,
+      dataDir,
+      lanUrls,
+      isDesktopEmbedded: process.env.LEDGER_EMBEDDED === 'true',
+    });
+  });
+
+  // Windows desktop installer artifacts listing (authenticated)
+  app.get('/api/desktop/builds', (_req, res) => {
+    try {
+      if (!fs.existsSync(releaseDir)) {
+        res.json({ builds: [] });
+        return;
+      }
+      const entries = fs.readdirSync(releaseDir, { withFileTypes: true });
+      const builds = entries
+        .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.exe'))
+        .map((entry) => {
+          const fullPath = path.join(releaseDir, entry.name);
+          const stats = fs.statSync(fullPath);
+          const isPortable = /portable/i.test(entry.name);
+          return {
+            filename: entry.name,
+            label: isPortable
+              ? 'LedgerSheet Portable (.exe)'
+              : 'LedgerSheet Windows Installer (.exe)',
+            sizeBytes: stats.size,
+            downloadUrl: `/downloads/${encodeURIComponent(entry.name)}`,
+          };
+        });
+      res.json({ builds });
+    } catch {
+      res.json({ builds: [] });
+    }
+  });
+
+  // Confined static download route for Windows desktop installers
+  app.get('/downloads/:filename', (req, res) => {
+    const requested = req.params.filename || '';
+    if (
+      !requested ||
+      requested !== path.basename(requested) ||
+      !requested.toLowerCase().endsWith('.exe')
+    ) {
+      res.status(400).json({ error: 'Invalid build filename.' });
+      return;
+    }
+    const resolvedPath = path.resolve(releaseDir, requested);
+    if (!resolvedPath.startsWith(releaseDir + path.sep) || !fs.existsSync(resolvedPath)) {
+      res.status(404).json({ error: 'Build artifact not found.' });
+      return;
+    }
+    res.download(resolvedPath, requested);
   });
 
   // Vite middleware in development, static dist in production
@@ -1149,7 +1787,7 @@ export async function startServer(options: ServerOptions = {}) {
         middlewareMode: true,
         allowedHosts: true,
         hmr: !disableHmr,
-        ws: disableHmr ? false : { server, path: '/vite-hmr' },
+        ws: { server, path: '/vite-hmr' },
       },
       appType: 'spa',
     });
@@ -1174,9 +1812,10 @@ export async function startServer(options: ServerOptions = {}) {
       const onListening = () => {
         server.removeListener('error', onError);
         const addr = server.address();
-        const boundPort = typeof addr === 'object' && addr ? addr.port : targetPort;
-        console.log(`LedgerSheet server running on http://${host}:${boundPort}`);
-        resolve(boundPort);
+        const resolvedPort = typeof addr === 'object' && addr ? addr.port : targetPort;
+        boundPort = resolvedPort;
+        console.log(`LedgerSheet server running on http://${host}:${resolvedPort}`);
+        resolve(resolvedPort);
       };
       server.once('error', onError);
       server.once('listening', onListening);

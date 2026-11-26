@@ -7,15 +7,17 @@ directories:
 files:
   - dist-electron/**/*
   - electron/**/*
-  - build/icon.*
   - package.json
   - "!node_modules/**"
 extraResources:
   - from: dist
     to: dist
 asar: true
+toolsets:
+  winCodeSign: "1.1.0"
 win:
-  icon: build/icon.ico
+  signExecutable: false
+  icon: public/pwa-512x512.png
   artifactName: "${productName}-${version}-${arch}.${ext}"
   target:
     - target: nsis

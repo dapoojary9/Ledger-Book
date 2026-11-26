@@ -1,0 +1,743 @@
+{
+  "entities": {
+    "AccessMember": {
+      "title": "AccessMember",
+      "description": "Authorized Google account granted full shared workbook access by the primary owner.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$",
+          "description": "Normalized lowercase Google email address."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["editor"],
+          "maxLength": 16,
+          "description": "Access role for secondary authorized accounts."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether access is currently active."
+        },
+        "addedBy": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 128,
+          "description": "Primary owner email that granted access."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["email", "role", "enabled", "addedBy", "createdAt", "updatedAt"]
+    },
+    "BusinessSettingsDoc": {
+      "title": "BusinessSettingsDoc",
+      "description": "Shared company profile, invoice formatting, tax settings, and Google Sheets link.",
+      "type": "object",
+      "properties": {
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 128,
+          "description": "Immutable primary owner email."
+        },
+        "memberEmails": {
+          "type": "array",
+          "description": "Bounded list of emails allowed to read this settings document."
+        },
+        "businessName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "businessAddress": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "businessPhone": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "businessEmail": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "companyLogoDataUrl": {
+          "type": "string",
+          "maxLength": 450000
+        },
+        "gstin": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "stateName": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "stateCode": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "uan": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "bankName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "bankBranch": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "bankAccountNo": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "bankIfsc": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "invoiceTitle": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "termsConditions": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "declarationText": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "signatoryLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "customerSealLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "invoiceFormatting": {
+          "type": "object"
+        },
+        "defaultTaxRate": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "linkedSpreadsheetId": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "linkedSpreadsheetTitle": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "lastGoogleSyncAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "revision": {
+          "type": "number"
+        },
+        "seeded": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerEmail",
+        "memberEmails",
+        "businessName",
+        "defaultTaxRate",
+        "currency",
+        "revision",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InvoiceDoc": {
+      "title": "InvoiceDoc",
+      "description": "GST tax invoice record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "memberEmails": {
+          "type": "array"
+        },
+        "invoiceNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "date": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32
+        },
+        "dueDate": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32
+        },
+        "customerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "buyerAddress": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "buyerGstin": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "buyerState": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "buyerStateCode": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "transportMode": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "vehicleNumber": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "dateOfSupply": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "placeOfSupply": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "reverseCharge": {
+          "type": "string",
+          "enum": ["No", "Yes"],
+          "maxLength": 8
+        },
+        "forwardingCharges": {
+          "type": "number"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "items": {
+          "type": "array"
+        },
+        "amount": {
+          "type": "number"
+        },
+        "taxRate": {
+          "type": "number"
+        },
+        "taxAmount": {
+          "type": "number"
+        },
+        "total": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Paid", "Pending", "Overdue", "Partial"],
+          "maxLength": 16
+        },
+        "paidAmount": {
+          "type": "number"
+        },
+        "paidDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerEmail",
+        "memberEmails",
+        "invoiceNumber",
+        "date",
+        "dueDate",
+        "customerName",
+        "description",
+        "amount",
+        "taxRate",
+        "taxAmount",
+        "total",
+        "status",
+        "paidAmount",
+        "updatedAt",
+        "serverCreatedAt",
+        "serverUpdatedAt"
+      ]
+    },
+    "ExpenseDoc": {
+      "title": "ExpenseDoc",
+      "description": "Business expense record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "memberEmails": {
+          "type": "array"
+        },
+        "expenseNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "date": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32
+        },
+        "vendorId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "vendorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Inventory & COGS",
+            "Payroll & Contractors",
+            "Rent & Utilities",
+            "Software & Tools",
+            "Shipping & Logistics",
+            "Marketing",
+            "Office & Supplies"
+          ],
+          "maxLength": 64
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "netAmount": {
+          "type": "number"
+        },
+        "taxAmount": {
+          "type": "number"
+        },
+        "totalAmount": {
+          "type": "number"
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["Bank Transfer", "Corporate Card", "ACH", "Cash", "Check"],
+          "maxLength": 32
+        },
+        "taxDeductible": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerEmail",
+        "memberEmails",
+        "expenseNumber",
+        "date",
+        "vendorId",
+        "vendorName",
+        "category",
+        "description",
+        "netAmount",
+        "taxAmount",
+        "totalAmount",
+        "paymentMethod",
+        "taxDeductible",
+        "updatedAt",
+        "serverCreatedAt",
+        "serverUpdatedAt"
+      ]
+    },
+    "InventoryDoc": {
+      "title": "InventoryDoc",
+      "description": "Inventory item SKU and stock tracking record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "memberEmails": {
+          "type": "array"
+        },
+        "sku": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "vendorId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "vendorName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "unitCost": {
+          "type": "number"
+        },
+        "sellingPrice": {
+          "type": "number"
+        },
+        "stockQty": {
+          "type": "number"
+        },
+        "reorderPoint": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerEmail",
+        "memberEmails",
+        "sku",
+        "name",
+        "category",
+        "vendorId",
+        "vendorName",
+        "unitCost",
+        "sellingPrice",
+        "stockQty",
+        "reorderPoint",
+        "unit",
+        "updatedAt",
+        "serverCreatedAt",
+        "serverUpdatedAt"
+      ]
+    },
+    "CustomerDoc": {
+      "title": "CustomerDoc",
+      "description": "Customer directory record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "memberEmails": {
+          "type": "array"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "contactName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "gstin": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "state": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "stateCode": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "paymentTerms": {
+          "type": "string",
+          "enum": ["Due on Receipt", "Net 15", "Net 30", "Net 45"],
+          "maxLength": 32
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerEmail",
+        "memberEmails",
+        "name",
+        "contactName",
+        "email",
+        "phone",
+        "address",
+        "gstin",
+        "state",
+        "stateCode",
+        "paymentTerms",
+        "notes",
+        "updatedAt",
+        "serverCreatedAt",
+        "serverUpdatedAt"
+      ]
+    },
+    "VendorDoc": {
+      "title": "VendorDoc",
+      "description": "Vendor directory record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "memberEmails": {
+          "type": "array"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "contactName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Inventory & COGS",
+            "Payroll & Contractors",
+            "Rent & Utilities",
+            "Software & Tools",
+            "Shipping & Logistics",
+            "Marketing",
+            "Office & Supplies"
+          ],
+          "maxLength": 64
+        },
+        "paymentTerms": {
+          "type": "string",
+          "enum": ["Due on Receipt", "Net 15", "Net 30", "Net 45"],
+          "maxLength": 32
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerEmail",
+        "memberEmails",
+        "name",
+        "contactName",
+        "email",
+        "phone",
+        "category",
+        "paymentTerms",
+        "notes",
+        "updatedAt",
+        "serverCreatedAt",
+        "serverUpdatedAt"
+      ]
+    },
+    "ConnectionCheckDoc": {
+      "title": "ConnectionCheckDoc",
+      "description": "Connectivity check document.",
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "firestore": {
+    "/access/{emailId}": {
+      "schema": { "$ref": "#/entities/AccessMember" },
+      "description": "Primary-owner-managed allowlist of authorized Google email IDs."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/BusinessSettingsDoc" },
+      "description": "Shared workbook business settings and invoice formatting."
+    },
+    "/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/InvoiceDoc" },
+      "description": "Shared GST tax invoices."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/ExpenseDoc" },
+      "description": "Shared business expenses."
+    },
+    "/inventory/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryDoc" },
+      "description": "Shared inventory SKUs and stock counts."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/CustomerDoc" },
+      "description": "Shared customer directory."
+    },
+    "/vendors/{vendorId}": {
+      "schema": { "$ref": "#/entities/VendorDoc" },
+      "description": "Shared vendor directory."
+    },
+    "/test/{docId}": {
+      "schema": { "$ref": "#/entities/ConnectionCheckDoc" },
+      "description": "Firestore connectivity probe endpoint."
+    }
+  }
+}

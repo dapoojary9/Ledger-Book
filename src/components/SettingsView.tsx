@@ -4,23 +4,48 @@ import {
   AlignLeft,
   Bold,
   Check,
+  Download,
+  FileSpreadsheet,
+  FolderOpen,
   ImagePlus,
   Italic,
   Leaf,
   ListOrdered,
+  Monitor,
   RotateCcw,
   Save,
+  ShieldCheck,
+  Smartphone,
   Trash2,
   Type,
+  Upload,
+  UserPlus,
 } from 'lucide-react';
+import type { NetworkInfo } from '../services/realtimeClient';
 import type {
   BusinessSettings,
   InvoiceTextFormatting,
+  LedgerState,
 } from '../types/accounting';
 
 interface SettingsViewProps {
   settings: BusinessSettings;
+  currentUserEmail: string | null;
+  isPrimaryOwner: boolean;
+  primaryOwnerEmail: string;
   onUpdateSettings: (patch: Partial<BusinessSettings>) => Promise<unknown>;
+  onAddAuthorizedEmail: (email: string) => Promise<string[]>;
+  onRemoveAuthorizedEmail: (email: string) => Promise<string[]>;
+  onExportBackup: () => Promise<{
+    exportedAt: string;
+    app: string;
+    version: number;
+    state: LedgerState;
+  }>;
+  onRestoreBackup: (payload: unknown) => Promise<LedgerState>;
+  onFetchNetworkInfo: () => Promise<NetworkInfo | null>;
+  onOpenGoogleSheets: () => void;
+  onOpenSyncModal: () => void;
 }
 
 const DEFAULT_TERMS =
@@ -92,8 +117,24 @@ function transformTextCase(
   return lines.join('\n');
 }
 
-export function SettingsView({ settings, onUpdateSettings }: SettingsViewProps) {
+const ACCESS_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function SettingsView({
+  settings,
+  currentUserEmail,
+  isPrimaryOwner,
+  primaryOwnerEmail,
+  onUpdateSettings,
+  onAddAuthorizedEmail,
+  onRemoveAuthorizedEmail,
+  onExportBackup,
+  onRestoreBackup,
+  onFetchNetworkInfo,
+  onOpenGoogleSheets,
+  onOpenSyncModal,
+}: SettingsViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [businessName, setBusinessName] = useState(settings.businessName || 'ECO PACKAGING');
   const [businessAddress, setBusinessAddress] = useState(
@@ -152,6 +193,32 @@ export function SettingsView({ settings, onUpdateSettings }: SettingsViewProps) 
   const [logoError, setLogoError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [networkInfo, setNetworkInfo] = useState<NetworkInfo | null>(null);
+  const [backupBusy, setBackupBusy] = useState<'export' | 'restore' | null>(null);
+  const [backupNotice, setBackupNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [newAccessEmail, setNewAccessEmail] = useState('');
+  const [accessBusy, setAccessBusy] = useState<string | null>(null);
+  const [accessNotice, setAccessNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void onFetchNetworkInfo()
+      .then((info) => {
+        if (active) setNetworkInfo(info);
+      })
+      .catch(() => {
+        // Ignore network info lookup errors
+      });
+    return () => {
+      active = false;
+    };
+  }, [onFetchNetworkInfo]);
 
   useEffect(() => {
     setBusinessName(settings.businessName || 'ECO PACKAGING');
@@ -203,6 +270,135 @@ export function SettingsView({ settings, onUpdateSettings }: SettingsViewProps) 
       setLogoError(err instanceof Error ? err.message : 'Unable to process image');
     } finally {
       e.target.value = '';
+    }
+  };
+
+  const handleExportBackup = async () => {
+    setBackupBusy('export');
+    setBackupNotice(null);
+    try {
+      const snapshot = await onExportBackup();
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `ledgersheet-backup-${dateStr}.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      setBackupNotice({
+        type: 'success',
+        text: `Exported ledgersheet-backup-${dateStr}.json (${snapshot.state.invoices.length} invoices, ${snapshot.state.expenses.length} expenses).`,
+      });
+    } catch (err) {
+      setBackupNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to export backup JSON.',
+      });
+    } finally {
+      setBackupBusy(null);
+    }
+  };
+
+  const handleRestoreFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setBackupBusy('restore');
+    setBackupNotice(null);
+    try {
+      const raw = await file.text();
+      const parsed = JSON.parse(raw) as unknown;
+      const restored = await onRestoreBackup(parsed);
+      setBackupNotice({
+        type: 'success',
+        text: `Backup restored cleanly (Revision #${restored.revision}, ${restored.invoices.length} invoices).`,
+      });
+    } catch (err) {
+      setBackupNotice({
+        type: 'error',
+        text:
+          err instanceof SyntaxError
+            ? 'Selected file is not valid JSON.'
+            : err instanceof Error
+              ? err.message
+              : 'Failed to restore backup.',
+      });
+    } finally {
+      e.target.value = '';
+      setBackupBusy(null);
+    }
+  };
+
+  const authorizedEmails = settings.authorizedEmails || [];
+  const normalizedPrimaryEmail = primaryOwnerEmail.trim().toLowerCase();
+  const normalizedCurrentUserEmail = currentUserEmail?.trim().toLowerCase() || '';
+
+  const handleAddAccessEmail = async () => {
+    if (!isPrimaryOwner || accessBusy) return;
+    const candidate = newAccessEmail.trim().toLowerCase();
+    setAccessNotice(null);
+
+    if (!candidate || !ACCESS_EMAIL_REGEX.test(candidate)) {
+      setAccessNotice({
+        type: 'error',
+        text: 'Please enter a valid Google email address.',
+      });
+      return;
+    }
+    if (candidate === normalizedPrimaryEmail) {
+      setAccessNotice({
+        type: 'error',
+        text: 'Primary owner already has permanent access.',
+      });
+      return;
+    }
+    if (authorizedEmails.includes(candidate)) {
+      setAccessNotice({
+        type: 'error',
+        text: `${candidate} already has access.`,
+      });
+      return;
+    }
+
+    setAccessBusy('add');
+    try {
+      await onAddAuthorizedEmail(candidate);
+      setNewAccessEmail('');
+      setAccessNotice({
+        type: 'success',
+        text: `Granted full ledger access to ${candidate}.`,
+      });
+    } catch (err) {
+      setAccessNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to grant access.',
+      });
+    } finally {
+      setAccessBusy(null);
+    }
+  };
+
+  const handleRemoveAccessEmail = async (email: string) => {
+    if (!isPrimaryOwner || accessBusy) return;
+    setAccessBusy(`remove:${email}`);
+    setAccessNotice(null);
+    try {
+      await onRemoveAuthorizedEmail(email);
+      setAccessNotice({
+        type: 'success',
+        text: `Revoked access for ${email}.`,
+      });
+    } catch (err) {
+      setAccessNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to revoke access.',
+      });
+    } finally {
+      setAccessBusy(null);
     }
   };
 
@@ -280,9 +476,9 @@ export function SettingsView({ settings, onUpdateSettings }: SettingsViewProps) 
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Left Column: Logo, Business, Bank, Terms & Labels */}
-        <div className="space-y-6 lg:col-span-7">
+      <div className="grid grid-cols-1 gap-6">
+        {/* Top Section: Logo, Business, Bank, Terms & Labels */}
+        <div className="space-y-6">
           {/* Company Logo & Brand Banner Upload */}
           <section className="rounded-lg border border-slate-200 bg-white p-5">
             <h2 className="text-sm font-semibold text-slate-900">
@@ -649,8 +845,8 @@ export function SettingsView({ settings, onUpdateSettings }: SettingsViewProps) 
           </section>
         </div>
 
-        {/* Right Column: Format Text Controls & Live Invoice Preview */}
-        <div className="space-y-6 lg:col-span-5">
+        {/* Bottom Section: Format Text Controls & Live Invoice Preview */}
+        <div className="space-y-6">
           {/* Typography & Format Text Panel */}
           <section className="rounded-lg border border-slate-200 bg-white p-5 space-y-4">
             <div className="flex items-center justify-between">
@@ -949,6 +1145,264 @@ export function SettingsView({ settings, onUpdateSettings }: SettingsViewProps) 
                 >
                   {termsConditions}
                 </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Authorized Email Access */}
+          <section className="rounded-lg border border-slate-200 bg-white p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                  <ShieldCheck className="h-4 w-4 text-teal-700" />
+                  <span>Authorized Email Access</span>
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Control which Google accounts can sign in and edit this shared business workbook across desktop and mobile.
+                </p>
+              </div>
+              <span className="font-mono text-[11px] text-slate-500">
+                {authorizedEmails.length + 1} authorized{' '}
+                {authorizedEmails.length + 1 === 1 ? 'account' : 'accounts'}
+              </span>
+            </div>
+
+            {isPrimaryOwner ? (
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <input
+                  type="email"
+                  value={newAccessEmail}
+                  onChange={(e) => {
+                    setNewAccessEmail(e.target.value);
+                    if (accessNotice) setAccessNotice(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleAddAccessEmail();
+                    }
+                  }}
+                  placeholder="partner@gmail.com"
+                  aria-label="Google email address to authorize"
+                  disabled={accessBusy !== null}
+                  className="h-9 flex-1 rounded-md border border-slate-300 px-3 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none disabled:bg-slate-50"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleAddAccessEmail()}
+                  disabled={accessBusy !== null || !newAccessEmail.trim()}
+                  className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-teal-700 px-3.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  {accessBusy === 'add' ? 'Adding...' : 'Add Access'}
+                </button>
+              </div>
+            ) : (
+              <div className="border-t border-slate-100 pt-3 text-xs text-slate-600">
+                Only the primary owner (
+                <span className="font-mono text-slate-800">{normalizedPrimaryEmail}</span>
+                ) can add or remove authorized emails.
+              </div>
+            )}
+
+            {accessNotice && (
+              <div
+                className={`rounded-md px-3 py-2 text-xs ${
+                  accessNotice.type === 'success'
+                    ? 'bg-emerald-50 text-emerald-800'
+                    : 'bg-red-50 text-red-700'
+                }`}
+              >
+                {accessNotice.text}
+              </div>
+            )}
+
+            <div className="divide-y divide-slate-100 border-t border-slate-100">
+              <div className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                <div className="min-w-0">
+                  <div className="truncate font-mono text-xs font-medium text-slate-900">
+                    {normalizedPrimaryEmail}
+                    {normalizedCurrentUserEmail === normalizedPrimaryEmail ? ' (You)' : ''}
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    Primary Owner · Full Access &amp; User Management
+                  </div>
+                </div>
+                <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
+                  Permanent
+                </span>
+              </div>
+
+              {authorizedEmails.length === 0 ? (
+                <div className="py-3 text-xs text-slate-500">
+                  Only the primary owner currently has access. Add another Gmail or Google Workspace email above to share this workbook.
+                </div>
+              ) : (
+                authorizedEmails.map((email) => (
+                  <div
+                    key={email}
+                    className="flex flex-wrap items-center justify-between gap-2 py-2.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate font-mono text-xs font-medium text-slate-900">
+                        {email}
+                        {normalizedCurrentUserEmail === email ? ' (You)' : ''}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Full Ledger Access
+                      </div>
+                    </div>
+                    {isPrimaryOwner && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveAccessEmail(email)}
+                        disabled={accessBusy !== null}
+                        className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        {accessBusy === `remove:${email}` ? 'Removing...' : 'Remove'}
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+
+            <p className="border-t border-slate-100 pt-3 text-[11px] leading-relaxed text-slate-500">
+              Note: Adding an email grants access to this LedgerSheet workbook immediately without restarting or rebuilding. If that account will also run Google Sheets sync, remember to share your backup spreadsheet as <span className="font-medium text-slate-700">Editor</span> inside Google Sheets.
+            </p>
+          </section>
+
+          {/* Personal Backup & Multi-Device Deployment */}
+          <section className="rounded-lg border border-slate-200 bg-white p-5 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Personal Backup &amp; Multi-Device Deployment
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Keep accounting backed up to Google Sheets or portable JSON snapshots across your Windows PC, tablet, and Android phone.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onOpenGoogleSheets}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-teal-700" />
+                  Google Sheets Sync
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenSyncModal}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <Smartphone className="h-3.5 w-3.5 text-teal-700" />
+                  Device Sync &amp; Links
+                </button>
+              </div>
+            </div>
+
+            {/* Portable JSON Backup & Restore Controls */}
+            <div className="border-t border-slate-200 pt-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-medium text-slate-800">
+                    Local JSON Snapshot Backup
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    Downloads all invoices, expenses, stock, customers, vendors, and invoice formatting without credentials.
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={backupFileInputRef}
+                    type="file"
+                    accept="application/json,.json"
+                    onChange={handleRestoreFileChange}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleExportBackup()}
+                    disabled={backupBusy !== null}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {backupBusy === 'export' ? 'Exporting...' : 'Export Backup JSON'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => backupFileInputRef.current?.click()}
+                    disabled={backupBusy !== null}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <Upload className="h-3.5 w-3.5 text-slate-600" />
+                    {backupBusy === 'restore' ? 'Restoring...' : 'Restore Backup'}
+                  </button>
+                </div>
+              </div>
+
+              {backupNotice && (
+                <div
+                  className={`rounded-md px-3 py-2 text-xs ${
+                    backupNotice.type === 'success'
+                      ? 'bg-emerald-50 text-emerald-800'
+                      : 'bg-red-50 text-red-700'
+                  }`}
+                >
+                  {backupNotice.text}
+                </div>
+              )}
+
+              {networkInfo?.dataDir && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-slate-50 px-3 py-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
+                    <FolderOpen className="h-3.5 w-3.5 text-slate-500" />
+                    {networkInfo.isDesktopEmbedded
+                      ? 'Windows Desktop Storage Folder'
+                      : 'Server Ledger Storage Folder'}
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-600 break-all">
+                    {networkInfo.dataDir}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* 3-Step Personal Deployment Guide */}
+            <div className="grid grid-cols-1 gap-4 border-t border-slate-200 pt-4 sm:grid-cols-2 text-xs">
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5 font-semibold text-slate-800">
+                  <Monitor className="h-3.5 w-3.5 text-teal-700" />
+                  <span>1. Windows Desktop (.exe)</span>
+                </div>
+                <p className="text-slate-600 leading-relaxed">
+                  Build locally on Windows with{' '}
+                  <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px] text-slate-800">
+                    npm run build:exe
+                  </code>{' '}
+                  or run the GitHub Actions{' '}
+                  <span className="font-medium text-slate-800">
+                    Build Windows Desktop .exe
+                  </span>{' '}
+                  workflow to download the NSIS installer or portable executable.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5 font-semibold text-slate-800">
+                  <Smartphone className="h-3.5 w-3.5 text-teal-700" />
+                  <span>2. Android, Tablet &amp; Shared Sheet Sync</span>
+                </div>
+                <p className="text-slate-600 leading-relaxed">
+                  Publish to HTTPS via <span className="font-medium text-slate-800">Vercel</span> or <span className="font-medium text-slate-800">Cloud Run</span> for mobile Chrome/Safari PWA install with Google Sign-In. All devices sync live via Cloud Firestore and can also back up to{' '}
+                  <span className="font-mono text-[11px] text-slate-800">
+                    {settings.linkedSpreadsheetTitle || 'your backup Google Sheet'}
+                  </span>
+                  .
+                </p>
               </div>
             </div>
           </section>

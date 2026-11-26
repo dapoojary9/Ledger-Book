@@ -279,7 +279,7 @@ export function InventoryView({
         <h2 className="mb-3 text-sm font-semibold text-slate-900">
           Add Inventory SKU
         </h2>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-8">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-600">
               SKU Code
@@ -293,7 +293,7 @@ export function InventoryView({
               className="h-9 w-full rounded-md border border-slate-300 px-2.5 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
             />
           </div>
-          <div className="lg:col-span-2">
+          <div>
             <label className="mb-1 block text-xs font-medium text-slate-600">
               Item Name
             </label>

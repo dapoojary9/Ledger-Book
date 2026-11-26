@@ -147,6 +147,7 @@ export interface BusinessSettings {
   linkedSpreadsheetId: string | null;
   linkedSpreadsheetTitle: string | null;
   lastGoogleSyncAt: string | null;
+  authorizedEmails?: string[];
 }
 
 export interface LedgerState {
