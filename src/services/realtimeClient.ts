@@ -258,6 +258,7 @@ export function useRealtimeLedger({
 
   const memberEmailsRef = useRef<string[]>([PRIMARY_OWNER_EMAIL]);
   const authorizedEmailsRef = useRef<string[]>([]);
+  const accessLoadedRef = useRef<boolean>(false);
 
   // Hold live collection slices so every snapshot cleanly combines into LedgerState
   const slicesRef = useRef<{
@@ -499,6 +500,7 @@ export function useRealtimeLedger({
             .map((d) => d.id.trim().toLowerCase())
             .filter((e) => e && e !== PRIMARY_OWNER_EMAIL)
             .sort();
+          accessLoadedRef.current = true;
           authorizedEmailsRef.current = emails;
           memberEmailsRef.current = buildMemberEmails(emails);
           emitCombinedState();
@@ -539,6 +541,11 @@ export function useRealtimeLedger({
           isPrimaryOwnerRef.current ? authorizedEmailsRef.current : undefined
         );
         if (!isPrimaryOwnerRef.current) {
+          memberEmailsRef.current = extracted.memberEmails;
+        } else if (!accessLoadedRef.current) {
+          authorizedEmailsRef.current = extracted.memberEmails.filter(
+            (e) => e !== PRIMARY_OWNER_EMAIL
+          );
           memberEmailsRef.current = extracted.memberEmails;
         }
         slicesRef.current.settingsReady = true;
@@ -702,8 +709,19 @@ export function useRealtimeLedger({
           ? (existingData.memberEmails as string[])
           : memberEmailsRef.current;
 
+      const rawDesc = (normalizedRecord as { description?: unknown }).description;
+      const boundedRecord =
+        typeof rawDesc === 'string' && rawDesc.length > 1000
+          ? { ...normalizedRecord, description: rawDesc.slice(0, 997) + '...' }
+          : normalizedRecord;
+      const rawUpdatedAt = (normalizedRecord as { updatedAt?: unknown }).updatedAt;
+
       const payload: Record<string, unknown> = stripUndefined({
-        ...normalizedRecord,
+        ...boundedRecord,
+        updatedAt:
+          typeof rawUpdatedAt === 'string' && rawUpdatedAt
+            ? rawUpdatedAt
+            : new Date().toISOString(),
         ownerEmail: PRIMARY_OWNER_EMAIL,
         memberEmails: activeMembers,
         serverCreatedAt: existingData?.serverCreatedAt || serverTimestamp(),

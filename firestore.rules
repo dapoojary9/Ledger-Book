@@ -666,7 +666,7 @@ service cloud.firestore {
     match /invoices/{invoiceId} {
       allow get: if isValidId(invoiceId) &&
         isAuthorizedMember() &&
-        callerEmail() in existing().memberEmails;
+        (resource == null || callerEmail() in existing().memberEmails);
       allow list: if isVerifiedUser() && callerEmail() in resource.data.memberEmails;
       allow create: if isValidId(invoiceId) &&
         isAuthorizedMember() &&
@@ -757,7 +757,7 @@ service cloud.firestore {
     match /expenses/{expenseId} {
       allow get: if isValidId(expenseId) &&
         isAuthorizedMember() &&
-        callerEmail() in existing().memberEmails;
+        (resource == null || callerEmail() in existing().memberEmails);
       allow list: if isVerifiedUser() && callerEmail() in resource.data.memberEmails;
       allow create: if isValidId(expenseId) &&
         isAuthorizedMember() &&
@@ -822,7 +822,7 @@ service cloud.firestore {
     match /inventory/{itemId} {
       allow get: if isValidId(itemId) &&
         isAuthorizedMember() &&
-        callerEmail() in existing().memberEmails;
+        (resource == null || callerEmail() in existing().memberEmails);
       allow list: if isVerifiedUser() && callerEmail() in resource.data.memberEmails;
       allow create: if isValidId(itemId) &&
         isAuthorizedMember() &&
@@ -885,7 +885,7 @@ service cloud.firestore {
     match /customers/{customerId} {
       allow get: if isValidId(customerId) &&
         isAuthorizedMember() &&
-        callerEmail() in existing().memberEmails;
+        (resource == null || callerEmail() in existing().memberEmails);
       allow list: if isVerifiedUser() && callerEmail() in resource.data.memberEmails;
       allow create: if isValidId(customerId) &&
         isAuthorizedMember() &&
@@ -948,7 +948,7 @@ service cloud.firestore {
     match /vendors/{vendorId} {
       allow get: if isValidId(vendorId) &&
         isAuthorizedMember() &&
-        callerEmail() in existing().memberEmails;
+        (resource == null || callerEmail() in existing().memberEmails);
       allow list: if isVerifiedUser() && callerEmail() in resource.data.memberEmails;
       allow create: if isValidId(vendorId) &&
         isAuthorizedMember() &&

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Plus, Trash2, X } from 'lucide-react';
+import { CheckCircle2, Plus, Printer, Trash2, X } from 'lucide-react';
 import type {
   CustomerRecord,
   InventoryItem,
@@ -23,6 +23,7 @@ interface InvoiceEditorModalProps {
   inventory: InventoryItem[];
   defaultTaxRate: number;
   onSave: (invoice: InvoiceRecord) => Promise<unknown>;
+  onPrintInvoice?: (invoice: InvoiceRecord) => void;
   onClose: () => void;
 }
 
@@ -46,6 +47,7 @@ export function InvoiceEditorModal({
   inventory,
   defaultTaxRate,
   onSave,
+  onPrintInvoice,
   onClose,
 }: InvoiceEditorModalProps) {
   const todayStr = new Date().toISOString().slice(0, 10);
@@ -68,9 +70,14 @@ export function InvoiceEditorModal({
     createEmptyLine(1, defaultTaxRate),
   ]);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [savedInvoice, setSavedInvoice] = useState<InvoiceRecord | null>(null);
+  const editingId = editingInvoice?.id ?? null;
 
   useEffect(() => {
     if (!open) return;
+    setSaveError(null);
+    setSavedInvoice(null);
     if (editingInvoice) {
       const matched = customers.find(
         (c) =>
@@ -99,6 +106,8 @@ export function InvoiceEditorModal({
         }))
       );
     } else {
+      const freshToday = new Date().toISOString().slice(0, 10);
+      const freshDue = new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10);
       setInvoiceNumber(getNextEpInvoiceNumber(allInvoices));
       setSelectedCustomerId('');
       setCustomerName('');
@@ -106,14 +115,16 @@ export function InvoiceEditorModal({
       setBuyerGstin('');
       setBuyerState('Karnataka');
       setBuyerStateCode('29');
-      setDate(todayStr);
-      setDueDate(defaultDueStr);
-      setDateOfSupply(todayStr);
+      setDate(freshToday);
+      setDueDate(freshDue);
+      setDateOfSupply(freshToday);
       setTaxRate(String(defaultTaxRate));
       setStatus('Pending');
       setItems([createEmptyLine(1, defaultTaxRate)]);
     }
-  }, [open, editingInvoice, allInvoices, customers, defaultTaxRate, todayStr, defaultDueStr]);
+    // Only reset form fields when modal opens or switches target invoice
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editingId]);
 
   const parsedTaxRate = Math.max(0, Number(taxRate) || 0);
   const itemsSubtotal = useMemo(
@@ -190,6 +201,7 @@ export function InvoiceEditorModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSaveError(null);
     const cleanedItems = items
       .map((it) => ({
         ...it,
@@ -199,7 +211,14 @@ export function InvoiceEditorModal({
       }))
       .filter((it) => it.name.length > 0 && it.lineTotal >= 0);
 
-    if (!customerName.trim() || cleanedItems.length === 0) return;
+    if (!customerName.trim()) {
+      setSaveError('Please select or enter a customer name before saving.');
+      return;
+    }
+    if (cleanedItems.length === 0) {
+      setSaveError('Please enter at least one product description.');
+      return;
+    }
 
     const finalItemsSub = roundMoney(
       cleanedItems.reduce((acc, it) => acc + it.lineTotal, 0)
@@ -238,7 +257,7 @@ export function InvoiceEditorModal({
 
     setSaving(true);
     try {
-      await onSave({
+      const nextInvoice: InvoiceRecord = {
         id: editingInvoice?.id || `bill-${Date.now().toString(36)}`,
         invoiceNumber:
           invoiceNumber.trim() || getNextEpInvoiceNumber(allInvoices),
@@ -252,7 +271,7 @@ export function InvoiceEditorModal({
         buyerStateCode: buyerStateCode.trim(),
         dateOfSupply: dateOfSupply || date || todayStr,
         forwardingCharges: 0,
-        description: summarizeInvoiceItems(cleanedItems),
+        description: summarizeInvoiceItems(cleanedItems).slice(0, 1000),
         items: cleanedItems,
         amount: finalItemsSub,
         taxRate: finalRate,
@@ -265,12 +284,127 @@ export function InvoiceEditorModal({
             ? editingInvoice?.paidDate || todayStr
             : null,
         updatedAt: new Date().toISOString(),
-      });
-      onClose();
+      };
+      await onSave(nextInvoice);
+      setSavedInvoice(nextInvoice);
+    } catch (err) {
+      setSaveError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to save invoice. Please check your connection and try again.'
+      );
     } finally {
       setSaving(false);
     }
   };
+
+  const handleStartAnother = () => {
+    const freshToday = new Date().toISOString().slice(0, 10);
+    const freshDue = new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10);
+    setSavedInvoice(null);
+    setSaveError(null);
+    setInvoiceNumber(getNextEpInvoiceNumber(allInvoices));
+    setSelectedCustomerId('');
+    setCustomerName('');
+    setBuyerAddress('');
+    setBuyerGstin('');
+    setBuyerState('Karnataka');
+    setBuyerStateCode('29');
+    setDate(freshToday);
+    setDueDate(freshDue);
+    setDateOfSupply(freshToday);
+    setTaxRate(String(defaultTaxRate));
+    setStatus('Pending');
+    setItems([createEmptyLine(1, defaultTaxRate)]);
+  };
+
+  if (savedInvoice) {
+    return (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/50 p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Invoice Saved"
+      >
+        <div className="my-auto w-full max-w-md rounded-lg border border-slate-200 bg-white shadow-2xl overflow-hidden">
+          <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+            <div className="flex items-center gap-2.5">
+              <CheckCircle2 className="h-5 w-5 text-emerald-700 shrink-0" />
+              <h2 className="text-base font-semibold text-slate-900">
+                Invoice Saved &amp; Synced
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              aria-label="Close saved dialog"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="space-y-4 px-6 py-5 text-sm">
+            <div className="rounded-md border border-emerald-200 bg-emerald-50/70 p-4 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-sm font-bold text-slate-900">
+                  {savedInvoice.invoiceNumber}
+                </span>
+                <span className="font-mono text-sm font-semibold text-emerald-800 tabular-nums">
+                  {formatCurrency(savedInvoice.total)}
+                </span>
+              </div>
+              <div className="text-xs font-medium text-slate-700">
+                {savedInvoice.customerName}
+              </div>
+              <div className="text-xs text-slate-500">
+                {savedInvoice.items?.length || 1}{' '}
+                {(savedInvoice.items?.length || 1) === 1 ? 'item' : 'items'} · Date{' '}
+                {savedInvoice.date} · Status {savedInvoice.status}
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-600">
+              Your invoice has been saved to Cloud Firestore. Would you like to print or download the PDF tax invoice now?
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-slate-200 bg-slate-50 px-6 py-3.5">
+            {!editingInvoice && (
+              <button
+                type="button"
+                onClick={handleStartAnother}
+                className="rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                New Invoice
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Done
+            </button>
+            {onPrintInvoice && (
+              <button
+                type="button"
+                onClick={() => {
+                  const target = savedInvoice;
+                  onClose();
+                  onPrintInvoice(target);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-4 py-2 text-xs font-medium text-white hover:bg-teal-800"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                Print / Download PDF
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -472,9 +606,9 @@ export function InvoiceEditorModal({
               </button>
             </div>
 
-            <div className="overflow-x-auto rounded-md border border-slate-200">
+            <div className="table-scrollbar max-h-[38vh] overflow-x-auto overflow-y-auto rounded-md border border-slate-200">
               <table className="w-full border-collapse text-left text-xs">
-                <thead>
+                <thead className="sticky top-0 z-10 bg-slate-50 shadow-[0_1px_0_0_#e2e8f0]">
                   <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
                     <th className="w-8 px-2 py-2 text-center font-mono">Sl</th>
                     <th className="min-w-[130px] px-2 py-2">Stock SKU</th>
@@ -622,6 +756,15 @@ export function InvoiceEditorModal({
               </div>
             </div>
           </div>
+
+          {saveError && (
+            <div
+              role="alert"
+              className="rounded-md border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700"
+            >
+              {saveError}
+            </div>
+          )}
         </div>
 
         <div className="flex items-center justify-end gap-3 border-t border-slate-200 bg-slate-50 px-6 py-3.5">

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   BarChart3,
@@ -14,7 +14,6 @@ import {
   Plus,
   Receipt,
   Settings,
-  Smartphone,
   Truck,
   UserCheck,
   Users,
@@ -42,6 +41,7 @@ import { VendorsView } from './components/VendorsView';
 import {
   cancelDesktopGoogleSignIn,
   checkFirestoreAuthorizedUser,
+  clearAccessToken,
   getAccessToken,
   getIdToken,
   googleSignIn,
@@ -50,6 +50,7 @@ import {
   isElectronDesktop,
   logout,
 } from './services/firebaseAuth';
+import { pushLedgerToGoogleSheets } from './services/googleSheets';
 import {
   clearCachedLedger,
   useRealtimeLedger,
@@ -59,6 +60,7 @@ import type {
   ExpenseRecord,
   InventoryItem,
   InvoiceRecord,
+  LedgerState,
   VendorRecord,
 } from './types/accounting';
 import { getStockStatus } from './utils/accounting';
@@ -275,6 +277,206 @@ export default function App() {
     onAuthRejected: handleAuthRejected,
   });
 
+  const latestStateRef = useRef<LedgerState | null>(null);
+  latestStateRef.current = state;
+  const autoSyncTimerRef = useRef<number | null>(null);
+  const sheetSyncInFlightRef = useRef(false);
+  const sheetSyncQueuedRef = useRef(false);
+  const [autoSheetSyncStatus, setAutoSheetSyncStatus] = useState<
+    'idle' | 'syncing' | 'synced' | 'needs-auth' | 'error'
+  >('idle');
+  const [autoSheetSyncError, setAutoSheetSyncError] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (autoSyncTimerRef.current !== null) {
+        window.clearTimeout(autoSyncTimerRef.current);
+      }
+    };
+  }, []);
+
+  const runGoogleSheetsBackupNow = useCallback(
+    async (explicitToken?: string | null) => {
+      const current = latestStateRef.current;
+      const spreadsheetId = current?.settings.linkedSpreadsheetId;
+      if (!current || !spreadsheetId) return;
+
+      const token = explicitToken ?? (await getAccessToken());
+      if (!token) {
+        setHasSheetsToken(false);
+        setAutoSheetSyncStatus('needs-auth');
+        setAutoSheetSyncError(
+          'Reconnect your Google account in Personal Backup to resume automatic Google Sheets sync.'
+        );
+        return;
+      }
+
+      if (sheetSyncInFlightRef.current) {
+        sheetSyncQueuedRef.current = true;
+        return;
+      }
+
+      sheetSyncInFlightRef.current = true;
+      setAutoSheetSyncStatus('syncing');
+      setAutoSheetSyncError(null);
+
+      try {
+        const updatedMeta = await pushLedgerToGoogleSheets(
+          token,
+          spreadsheetId,
+          current
+        );
+        await updateSettings({
+          linkedSpreadsheetId: updatedMeta.spreadsheetId,
+          linkedSpreadsheetTitle: updatedMeta.title,
+          lastGoogleSyncAt: new Date().toISOString(),
+        });
+        setAutoSheetSyncStatus('synced');
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Google Sheets auto-backup failed.';
+        const lower = msg.toLowerCase();
+        if (
+          msg.includes('401') ||
+          lower.includes('invalid authentication credentials') ||
+          lower.includes('unauthenticated')
+        ) {
+          clearAccessToken();
+          setHasSheetsToken(false);
+          setAutoSheetSyncStatus('needs-auth');
+          setAutoSheetSyncError(
+            'Google Sheets session expired. Reconnect in Personal Backup to resume automatic backups.'
+          );
+        } else {
+          setAutoSheetSyncStatus('error');
+          setAutoSheetSyncError(msg);
+        }
+      } finally {
+        sheetSyncInFlightRef.current = false;
+        if (sheetSyncQueuedRef.current) {
+          sheetSyncQueuedRef.current = false;
+          void runGoogleSheetsBackupNow();
+        }
+      }
+    },
+    [updateSettings]
+  );
+
+  const scheduleAutoSheetSync = useCallback(() => {
+    const spreadsheetId = latestStateRef.current?.settings.linkedSpreadsheetId;
+    if (!spreadsheetId) return;
+    if (autoSyncTimerRef.current !== null) {
+      window.clearTimeout(autoSyncTimerRef.current);
+    }
+    autoSyncTimerRef.current = window.setTimeout(() => {
+      autoSyncTimerRef.current = null;
+      void runGoogleSheetsBackupNow();
+    }, 850);
+  }, [runGoogleSheetsBackupNow]);
+
+  const handleUpsertInvoice = useCallback(
+    async (invoice: InvoiceRecord) => {
+      const res = await upsertInvoice(invoice);
+      scheduleAutoSheetSync();
+      return res;
+    },
+    [upsertInvoice, scheduleAutoSheetSync]
+  );
+
+  const handleDeleteInvoice = useCallback(
+    async (id: string) => {
+      await deleteInvoice(id);
+      scheduleAutoSheetSync();
+    },
+    [deleteInvoice, scheduleAutoSheetSync]
+  );
+
+  const handleUpsertExpense = useCallback(
+    async (expense: ExpenseRecord) => {
+      const res = await upsertExpense(expense);
+      scheduleAutoSheetSync();
+      return res;
+    },
+    [upsertExpense, scheduleAutoSheetSync]
+  );
+
+  const handleDeleteExpense = useCallback(
+    async (id: string) => {
+      await deleteExpense(id);
+      scheduleAutoSheetSync();
+    },
+    [deleteExpense, scheduleAutoSheetSync]
+  );
+
+  const handleUpsertInventory = useCallback(
+    async (item: InventoryItem) => {
+      const res = await upsertInventory(item);
+      scheduleAutoSheetSync();
+      return res;
+    },
+    [upsertInventory, scheduleAutoSheetSync]
+  );
+
+  const handleDeleteInventory = useCallback(
+    async (id: string) => {
+      await deleteInventory(id);
+      scheduleAutoSheetSync();
+    },
+    [deleteInventory, scheduleAutoSheetSync]
+  );
+
+  const handleUpsertVendor = useCallback(
+    async (vendor: VendorRecord) => {
+      const res = await upsertVendor(vendor);
+      scheduleAutoSheetSync();
+      return res;
+    },
+    [upsertVendor, scheduleAutoSheetSync]
+  );
+
+  const handleDeleteVendor = useCallback(
+    async (id: string) => {
+      await deleteVendor(id);
+      scheduleAutoSheetSync();
+    },
+    [deleteVendor, scheduleAutoSheetSync]
+  );
+
+  const handleUpsertCustomer = useCallback(
+    async (customer: CustomerRecord) => {
+      const res = await upsertCustomer(customer);
+      scheduleAutoSheetSync();
+      return res;
+    },
+    [upsertCustomer, scheduleAutoSheetSync]
+  );
+
+  const handleDeleteCustomer = useCallback(
+    async (id: string) => {
+      await deleteCustomer(id);
+      scheduleAutoSheetSync();
+    },
+    [deleteCustomer, scheduleAutoSheetSync]
+  );
+
+  const handleImportLedgerData = useCallback(
+    async (payload: Partial<LedgerState>) => {
+      const res = await importLedgerData(payload);
+      scheduleAutoSheetSync();
+      return res;
+    },
+    [importLedgerData, scheduleAutoSheetSync]
+  );
+
+  const handleRestoreLedgerBackup = useCallback(
+    async (payload: unknown) => {
+      const res = await restoreLedgerBackup(payload);
+      scheduleAutoSheetSync();
+      return res;
+    },
+    [restoreLedgerBackup, scheduleAutoSheetSync]
+  );
+
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(false);
@@ -378,6 +580,13 @@ export default function App() {
     await handleGoogleLogin();
   };
 
+  const handleReconnectAndSyncSheets = async () => {
+    const token = (await getAccessToken()) || (await handleGoogleLogin());
+    if (token) {
+      await runGoogleSheetsBackupNow(token);
+    }
+  };
+
   const lowStockCount = useMemo(() => {
     if (!state) return 0;
     return state.inventory.filter((i) => getStockStatus(i) !== 'In Stock').length;
@@ -385,7 +594,7 @@ export default function App() {
 
   const handleMarkInvoicePaid = async (inv: InvoiceRecord) => {
     const todayStr = new Date().toISOString().slice(0, 10);
-    await upsertInvoice({
+    await handleUpsertInvoice({
       ...inv,
       status: 'Paid',
       paidAmount: inv.total,
@@ -394,7 +603,7 @@ export default function App() {
   };
 
   const handleQuickRestock = async (item: InventoryItem, delta: number) => {
-    await upsertInventory({
+    await handleUpsertInventory({
       ...item,
       stockQty: item.stockQty + delta,
     });
@@ -403,15 +612,15 @@ export default function App() {
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
     if (deleteTarget.kind === 'invoice') {
-      await deleteInvoice(deleteTarget.item.id);
+      await handleDeleteInvoice(deleteTarget.item.id);
     } else if (deleteTarget.kind === 'expense') {
-      await deleteExpense(deleteTarget.item.id);
+      await handleDeleteExpense(deleteTarget.item.id);
     } else if (deleteTarget.kind === 'inventory') {
-      await deleteInventory(deleteTarget.item.id);
+      await handleDeleteInventory(deleteTarget.item.id);
     } else if (deleteTarget.kind === 'vendor') {
-      await deleteVendor(deleteTarget.item.id);
+      await handleDeleteVendor(deleteTarget.item.id);
     } else if (deleteTarget.kind === 'customer') {
-      await deleteCustomer(deleteTarget.item.id);
+      await handleDeleteCustomer(deleteTarget.item.id);
     }
     setDeleteTarget(null);
   };
@@ -783,78 +992,10 @@ export default function App() {
               })}
             </nav>
 
-            {/* Bottom Utility Icons (Turn into full Sync, Sheets & Install controls in Drawer) */}
-            <div className="shrink-0 border-t border-slate-200 bg-slate-50/70 py-1.5">
-              <button
-                type="button"
-                title={
-                  desktopSidebarOpen
-                    ? undefined
-                    : `Live Device Sync (${devices.length} online)`
-                }
-                aria-label="Live Device Sync"
-                onClick={() => {
-                  if (!desktopSidebarOpen) {
-                    setDesktopSidebarOpen(true);
-                  } else {
-                    setDesktopSidebarOpen(false);
-                    setSyncModalOpen(true);
-                  }
-                }}
-                className="flex h-10 w-full items-center text-slate-600 transition-colors hover:bg-slate-200/60 hover:text-slate-900"
-              >
-                <span className="relative flex h-10 w-12 shrink-0 items-center justify-center">
-                  <Smartphone className="h-[18px] w-[18px]" />
-                  <span
-                    className={`absolute right-2.5 top-2 h-2 w-2 rounded-full ring-2 ring-slate-100 ${
-                      connectionStatus === 'connected' ? 'bg-emerald-500' : 'bg-amber-500'
-                    }`}
-                  />
-                </span>
-                <span
-                  className={`flex min-w-0 flex-1 items-center justify-between pr-3 whitespace-nowrap transition-opacity duration-150 ${
-                    desktopSidebarOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
-                  }`}
-                >
-                  <span className="truncate text-xs font-medium">Live Device Sync</span>
-                  <span className="ml-2 font-mono text-[11px] text-slate-500 tabular-nums">
-                    {devices.length} online
-                  </span>
-                </span>
-              </button>
-
-              <button
-                type="button"
-                title={
-                  desktopSidebarOpen
-                    ? undefined
-                    : state.settings.linkedSpreadsheetTitle || 'Google Sheets'
-                }
-                aria-label="Google Sheets"
-                onClick={() => {
-                  if (!desktopSidebarOpen) {
-                    setDesktopSidebarOpen(true);
-                  } else {
-                    setDesktopSidebarOpen(false);
-                    setSheetsModalOpen(true);
-                  }
-                }}
-                className="flex h-10 w-full items-center text-slate-600 transition-colors hover:bg-slate-200/60 hover:text-slate-900"
-              >
-                <span className="flex h-10 w-12 shrink-0 items-center justify-center">
-                  <FileSpreadsheet className="h-[18px] w-[18px] text-teal-700" />
-                </span>
-                <span
-                  className={`min-w-0 flex-1 truncate pr-3 text-left text-xs font-medium whitespace-nowrap transition-opacity duration-150 ${
-                    desktopSidebarOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
-                  }`}
-                >
-                  {state.settings.linkedSpreadsheetTitle || 'Google Sheets'}
-                </span>
-              </button>
-
-              {desktopSidebarOpen && (
-                <div className="mt-1 space-y-2 border-t border-slate-200/80 px-2.5 pt-2 pb-1">
+            {/* Bottom Utility Controls in Expanded Drawer */}
+            {desktopSidebarOpen && (
+              <div className="shrink-0 border-t border-slate-200 bg-slate-50/70 py-1.5">
+                <div className="space-y-2 px-2.5 pt-1 pb-1">
                   <PWAInstallButton variant="sidebar" />
                   <div className="flex items-center justify-between gap-2 pt-0.5">
                     <span
@@ -876,8 +1017,8 @@ export default function App() {
                     </button>
                   </div>
                 </div>
-              )}
-            </div>
+              </div>
+            )}
           </aside>
 
           {/* Main Viewport (Tablet-proportioned centered canvas) */}
@@ -901,7 +1042,7 @@ export default function App() {
               customers={state.customers || []}
               inventory={state.inventory}
               defaultTaxRate={state.settings.defaultTaxRate}
-              onUpsertInvoice={upsertInvoice}
+              onUpsertInvoice={handleUpsertInvoice}
               onRequestDeleteInvoice={(item) =>
                 setDeleteTarget({ kind: 'invoice', item })
               }
@@ -918,7 +1059,7 @@ export default function App() {
               expenses={state.expenses}
               vendors={state.vendors}
               defaultTaxRate={state.settings.defaultTaxRate}
-              onUpsertExpense={upsertExpense}
+              onUpsertExpense={handleUpsertExpense}
               onRequestDeleteExpense={(item) =>
                 setDeleteTarget({ kind: 'expense', item })
               }
@@ -931,11 +1072,11 @@ export default function App() {
               vendors={state.vendors}
               defaultTaxRate={state.settings.defaultTaxRate}
               expenseCount={state.expenses.length}
-              onUpsertInventory={upsertInventory}
+              onUpsertInventory={handleUpsertInventory}
               onRequestDeleteInventory={(item) =>
                 setDeleteTarget({ kind: 'inventory', item })
               }
-              onCreateRestockExpense={upsertExpense}
+              onCreateRestockExpense={handleUpsertExpense}
             />
           )}
 
@@ -943,7 +1084,7 @@ export default function App() {
             <CustomersView
               customers={state.customers || []}
               invoices={state.invoices}
-              onUpsertCustomer={upsertCustomer}
+              onUpsertCustomer={handleUpsertCustomer}
               onRequestDeleteCustomer={(item) =>
                 setDeleteTarget({ kind: 'customer', item })
               }
@@ -956,7 +1097,7 @@ export default function App() {
               vendors={state.vendors}
               expenses={state.expenses}
               inventory={state.inventory}
-              onUpsertVendor={upsertVendor}
+              onUpsertVendor={handleUpsertVendor}
               onRequestDeleteVendor={(item) =>
                 setDeleteTarget({ kind: 'vendor', item })
               }
@@ -978,13 +1119,19 @@ export default function App() {
               currentUserEmail={user?.email ?? null}
               isPrimaryOwner={isPrimaryOwner}
               primaryOwnerEmail={primaryOwnerEmail}
+              hasSheetsToken={hasSheetsToken}
+              autoSheetSyncStatus={autoSheetSyncStatus}
+              autoSheetSyncError={autoSheetSyncError}
+              liveSyncStatus={connectionStatus}
+              onlineDeviceCount={devices.length}
               onUpdateSettings={updateSettings}
               onAddAuthorizedEmail={addAuthorizedEmail}
               onRemoveAuthorizedEmail={removeAuthorizedEmail}
               onExportBackup={exportLedgerBackup}
-              onRestoreBackup={restoreLedgerBackup}
+              onRestoreBackup={handleRestoreLedgerBackup}
               onFetchNetworkInfo={fetchNetworkInfo}
               onOpenGoogleSheets={() => setSheetsModalOpen(true)}
+              onReconnectSheets={handleReconnectAndSyncSheets}
               onOpenSyncModal={() => setSyncModalOpen(true)}
             />
           )}
@@ -1024,7 +1171,8 @@ export default function App() {
         customers={state.customers || []}
         inventory={state.inventory}
         defaultTaxRate={state.settings.defaultTaxRate}
-        onSave={upsertInvoice}
+        onSave={handleUpsertInvoice}
+        onPrintInvoice={(inv) => setPrintInvoiceTarget(inv)}
         onClose={() => {
           setInvoiceEditorOpen(false);
           setEditingInvoice(null);
@@ -1043,7 +1191,7 @@ export default function App() {
         getToken={getAccessToken}
         state={state}
         onUpdateSettings={updateSettings}
-        onImportLedger={importLedgerData}
+        onImportLedger={handleImportLedgerData}
       />
 
       {/* Mobile & Desktop Real-Time Sync Modal */}

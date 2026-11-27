@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  AlignCenter,
-  AlignLeft,
   Bold,
   Check,
   Download,
@@ -10,7 +8,6 @@ import {
   ImagePlus,
   Italic,
   Leaf,
-  ListOrdered,
   Monitor,
   RotateCcw,
   Save,
@@ -33,6 +30,11 @@ interface SettingsViewProps {
   currentUserEmail: string | null;
   isPrimaryOwner: boolean;
   primaryOwnerEmail: string;
+  hasSheetsToken: boolean;
+  autoSheetSyncStatus: 'idle' | 'syncing' | 'synced' | 'needs-auth' | 'error';
+  autoSheetSyncError: string | null;
+  liveSyncStatus: 'connecting' | 'connected' | 'reconnecting';
+  onlineDeviceCount: number;
   onUpdateSettings: (patch: Partial<BusinessSettings>) => Promise<unknown>;
   onAddAuthorizedEmail: (email: string) => Promise<string[]>;
   onRemoveAuthorizedEmail: (email: string) => Promise<string[]>;
@@ -45,6 +47,7 @@ interface SettingsViewProps {
   onRestoreBackup: (payload: unknown) => Promise<LedgerState>;
   onFetchNetworkInfo: () => Promise<NetworkInfo | null>;
   onOpenGoogleSheets: () => void;
+  onReconnectSheets: () => Promise<void>;
   onOpenSyncModal: () => void;
 }
 
@@ -66,8 +69,6 @@ const DEFAULT_FORMATTING: InvoiceTextFormatting = {
   termsItalic: false,
   textAlign: 'left',
 };
-
-const COLOR_SWATCHES = ['#000000', '#0f766e', '#15803d', '#1e3a8a', '#7c2d12'];
 
 function convertImageFileToPngDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -99,24 +100,6 @@ function convertImageFileToPngDataUrl(file: File): Promise<string> {
   });
 }
 
-function transformTextCase(
-  text: string,
-  mode: 'upper' | 'lower' | 'title' | 'numbered' | 'clean'
-): string {
-  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
-  if (mode === 'upper') return text.toUpperCase();
-  if (mode === 'lower') return text.toLowerCase();
-  if (mode === 'title') {
-    return text.replace(/\b\w+/g, (w) => w[0].toUpperCase() + w.slice(1).toLowerCase());
-  }
-  if (mode === 'numbered') {
-    return lines
-      .map((line, i) => `${i + 1}. ${line.replace(/^\d+[.)]\s*/, '')}`)
-      .join('\n');
-  }
-  return lines.join('\n');
-}
-
 const ACCESS_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function SettingsView({
@@ -124,6 +107,11 @@ export function SettingsView({
   currentUserEmail,
   isPrimaryOwner,
   primaryOwnerEmail,
+  hasSheetsToken,
+  autoSheetSyncStatus,
+  autoSheetSyncError,
+  liveSyncStatus,
+  onlineDeviceCount,
   onUpdateSettings,
   onAddAuthorizedEmail,
   onRemoveAuthorizedEmail,
@@ -131,6 +119,7 @@ export function SettingsView({
   onRestoreBackup,
   onFetchNetworkInfo,
   onOpenGoogleSheets,
+  onReconnectSheets,
   onOpenSyncModal,
 }: SettingsViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -150,8 +139,6 @@ export function SettingsView({
   const [gstin, setGstin] = useState(settings.gstin || '29BURPP9071Q1Z7');
   const [stateName, setStateName] = useState(settings.stateName || 'Karnataka');
   const [stateCode, setStateCode] = useState(settings.stateCode || '29');
-  const [uan, setUan] = useState(settings.uan || 'KR26A0005487');
-  const [defaultTaxRate, setDefaultTaxRate] = useState(String(settings.defaultTaxRate ?? 12));
 
   const initialBankRaw = settings.bankName || 'VIJAYA BANK, BADANIDIYOOR';
   const initialCommaIdx = initialBankRaw.indexOf(',');
@@ -178,12 +165,6 @@ export function SettingsView({
   const [declarationText, setDeclarationText] = useState(
     settings.declarationText || DEFAULT_DECLARATION
   );
-  const [signatoryLabel, setSignatoryLabel] = useState(
-    settings.signatoryLabel || 'Authorised signatory'
-  );
-  const [customerSealLabel, setCustomerSealLabel] = useState(
-    settings.customerSealLabel || "Customer's Seal & Signature"
-  );
 
   const [fmt, setFmt] = useState<InvoiceTextFormatting>({
     ...DEFAULT_FORMATTING,
@@ -194,7 +175,7 @@ export function SettingsView({
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [networkInfo, setNetworkInfo] = useState<NetworkInfo | null>(null);
-  const [backupBusy, setBackupBusy] = useState<'export' | 'restore' | null>(null);
+  const [backupBusy, setBackupBusy] = useState<'export' | 'csv' | 'restore' | 'sheets' | null>(null);
   const [backupNotice, setBackupNotice] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -231,8 +212,6 @@ export function SettingsView({
     setGstin(settings.gstin || '29BURPP9071Q1Z7');
     setStateName(settings.stateName || 'Karnataka');
     setStateCode(settings.stateCode || '29');
-    setUan(settings.uan || 'KR26A0005487');
-    setDefaultTaxRate(String(settings.defaultTaxRate ?? 12));
     const syncBankRaw = settings.bankName || 'VIJAYA BANK, BADANIDIYOOR';
     const syncCommaIdx = syncBankRaw.indexOf(',');
     setBankName(
@@ -251,8 +230,6 @@ export function SettingsView({
     setInvoiceTitle(settings.invoiceTitle || 'Tax Invoice');
     setTermsConditions(settings.termsConditions || DEFAULT_TERMS);
     setDeclarationText(settings.declarationText || DEFAULT_DECLARATION);
-    setSignatoryLabel(settings.signatoryLabel || 'Authorised signatory');
-    setCustomerSealLabel(settings.customerSealLabel || "Customer's Seal & Signature");
     setFmt({
       ...DEFAULT_FORMATTING,
       ...(settings.invoiceFormatting || {}),
@@ -298,6 +275,96 @@ export function SettingsView({
       setBackupNotice({
         type: 'error',
         text: err instanceof Error ? err.message : 'Unable to export backup JSON.',
+      });
+    } finally {
+      setBackupBusy(null);
+    }
+  };
+
+  const handleDownloadCsv = async () => {
+    setBackupBusy('csv');
+    setBackupNotice(null);
+    try {
+      const snapshot = await onExportBackup();
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const escapeCsv = (value: unknown) => {
+        const str = String(value ?? '');
+        if (/[",\n\r]/.test(str)) {
+          return `"${str.replace(/"/g, '""')}"`;
+        }
+        return str;
+      };
+      const rows = [
+        [
+          'Invoice #',
+          'Date',
+          'Due Date',
+          'Customer Name',
+          'Buyer GSTIN',
+          'Description',
+          'Subtotal',
+          'Tax Rate %',
+          'Tax Amount',
+          'Total',
+          'Payment Status',
+          'Paid Amount',
+          'Paid Date',
+          'Customer Address',
+        ],
+        ...snapshot.state.invoices.map((inv) => [
+          inv.invoiceNumber,
+          inv.date,
+          inv.dueDate,
+          inv.customerName,
+          inv.buyerGstin || '',
+          inv.description,
+          inv.amount,
+          inv.taxRate,
+          inv.taxAmount,
+          inv.total,
+          inv.status,
+          inv.paidAmount,
+          inv.paidDate || '',
+          inv.buyerAddress || '',
+        ]),
+      ];
+      const csvContent = '\uFEFF' + rows.map((row) => row.map(escapeCsv).join(',')).join('\r\n');
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `ledgersheet-invoices-${dateStr}.csv`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      setBackupNotice({
+        type: 'success',
+        text: `Downloaded ledgersheet-invoices-${dateStr}.csv (${snapshot.state.invoices.length} invoices).`,
+      });
+    } catch (err) {
+      setBackupNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to download CSV spreadsheet.',
+      });
+    } finally {
+      setBackupBusy(null);
+    }
+  };
+
+  const handleReconnectSheetsClick = async () => {
+    setBackupBusy('sheets');
+    setBackupNotice(null);
+    try {
+      await onReconnectSheets();
+      setBackupNotice({
+        type: 'success',
+        text: 'Google Sheets reconnected and synced with the latest ledger backup.',
+      });
+    } catch (err) {
+      setBackupNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to reconnect Google Sheets.',
       });
     } finally {
       setBackupBusy(null);
@@ -407,7 +474,6 @@ export function SettingsView({
     setSaving(true);
     setSavedNotice(false);
     try {
-      const parsedRate = Number(defaultTaxRate);
       await onUpdateSettings({
         businessName: businessName.trim() || 'ECO PACKAGING',
         businessAddress: businessAddress.trim(),
@@ -417,9 +483,10 @@ export function SettingsView({
         gstin: gstin.trim().toUpperCase(),
         stateName: stateName.trim() || 'Karnataka',
         stateCode: stateCode.trim() || '29',
-        uan: uan.trim(),
-        defaultTaxRate:
-          Number.isFinite(parsedRate) && parsedRate >= 0 ? parsedRate : 12,
+        uan: settings.uan || 'KR26A0005487',
+        defaultTaxRate: Number.isFinite(settings.defaultTaxRate)
+          ? settings.defaultTaxRate
+          : 12,
         bankName: bankName.trim(),
         bankBranch: bankBranch.trim(),
         bankAccountNo: bankAccountNo.trim(),
@@ -427,8 +494,8 @@ export function SettingsView({
         invoiceTitle: invoiceTitle.trim() || 'Tax Invoice',
         termsConditions,
         declarationText,
-        signatoryLabel: signatoryLabel.trim() || 'Authorised signatory',
-        customerSealLabel: customerSealLabel.trim() || "Customer's Seal & Signature",
+        signatoryLabel: settings.signatoryLabel || 'Authorised signatory',
+        customerSealLabel: settings.customerSealLabel || "Customer's Seal & Signature",
         invoiceFormatting: fmt,
       });
       setSavedNotice(true);
@@ -536,9 +603,6 @@ export function SettingsView({
                     </button>
                   )}
                 </div>
-                <p className="text-[11px] text-slate-400">
-                  PNG, JPG, WEBP, or SVG — horizontal combined logo + brand name supported
-                </p>
                 {logoError && (
                   <p className="text-xs text-red-600">{logoError}</p>
                 )}
@@ -629,33 +693,6 @@ export function SettingsView({
                   />
                 </div>
               </div>
-              <div className="flex gap-2">
-                <div className="flex-1">
-                  <label className="mb-1 block font-medium text-slate-700">
-                    UAN
-                  </label>
-                  <input
-                    type="text"
-                    value={uan}
-                    onChange={(e) => setUan(e.target.value)}
-                    className="h-9 w-full rounded-md border border-slate-300 px-2.5 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
-                  />
-                </div>
-                <div className="w-28">
-                  <label className="mb-1 block font-medium text-slate-700">
-                    GST %
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    max="40"
-                    step="0.1"
-                    value={defaultTaxRate}
-                    onChange={(e) => setDefaultTaxRate(e.target.value)}
-                    className="h-9 w-full rounded-md border border-slate-300 px-2.5 font-mono text-xs text-slate-900 tabular-nums focus:border-teal-700 focus:outline-none"
-                  />
-                </div>
-              </div>
             </div>
           </section>
 
@@ -730,28 +767,6 @@ export function SettingsView({
                   className="h-9 w-full rounded-md border border-slate-300 px-2.5 text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
                 />
               </div>
-              <div>
-                <label className="mb-1 block font-medium text-slate-700">
-                  Customer Seal Label
-                </label>
-                <input
-                  type="text"
-                  value={customerSealLabel}
-                  onChange={(e) => setCustomerSealLabel(e.target.value)}
-                  className="h-9 w-full rounded-md border border-slate-300 px-2.5 text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block font-medium text-slate-700">
-                  Authorised Signatory Label
-                </label>
-                <input
-                  type="text"
-                  value={signatoryLabel}
-                  onChange={(e) => setSignatoryLabel(e.target.value)}
-                  className="h-9 w-full rounded-md border border-slate-300 px-2.5 text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
-                />
-              </div>
             </div>
 
             {/* Terms & Conditions with Format Text Bar */}
@@ -760,46 +775,6 @@ export function SettingsView({
                 <label className="font-medium text-slate-700">
                   Terms &amp; Conditions
                 </label>
-                <div className="flex flex-wrap items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setTermsConditions((v) => transformTextCase(v, 'numbered'))
-                    }
-                    className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                    title="Auto-number lines"
-                  >
-                    <ListOrdered className="h-3 w-3" />
-                    1.2.3
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setTermsConditions((v) => transformTextCase(v, 'upper'))
-                    }
-                    className="rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                  >
-                    UPPER
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setTermsConditions((v) => transformTextCase(v, 'title'))
-                    }
-                    className="rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                  >
-                    Title Case
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setTermsConditions((v) => transformTextCase(v, 'lower'))
-                    }
-                    className="rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                  >
-                    lower
-                  </button>
-                </div>
               </div>
               <textarea
                 rows={4}
@@ -815,25 +790,6 @@ export function SettingsView({
                 <label className="font-medium text-slate-700">
                   GST Declaration Text
                 </label>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDeclarationText((v) => transformTextCase(v, 'upper'))
-                    }
-                    className="rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                  >
-                    UPPER
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeclarationText(DEFAULT_DECLARATION)}
-                    className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    Reset
-                  </button>
-                </div>
               </div>
               <textarea
                 rows={3}
@@ -938,123 +894,6 @@ export function SettingsView({
                 >
                   <Italic className="h-3.5 w-3.5" />
                   Italic
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setFmt({
-                      ...fmt,
-                      companyNameUppercase: !fmt.companyNameUppercase,
-                    })
-                  }
-                  className={`inline-flex h-8 items-center rounded border px-2.5 text-xs font-medium ${
-                    fmt.companyNameUppercase
-                      ? 'border-teal-700 bg-teal-50 text-teal-800'
-                      : 'border-slate-300 bg-white text-slate-600'
-                  }`}
-                >
-                  AA Uppercase
-                </button>
-              </div>
-
-              <div className="flex items-center gap-2 pt-1">
-                <span className="text-slate-600">Title Color:</span>
-                {COLOR_SWATCHES.map((hex) => (
-                  <button
-                    key={hex}
-                    type="button"
-                    onClick={() => setFmt({ ...fmt, companyNameColor: hex })}
-                    className={`h-6 w-6 rounded border ${
-                      fmt.companyNameColor.toLowerCase() === hex
-                        ? 'ring-2 ring-teal-700 ring-offset-1 border-white'
-                        : 'border-slate-300'
-                    }`}
-                    style={{ backgroundColor: hex }}
-                    aria-label={`Set company color ${hex}`}
-                  />
-                ))}
-                <input
-                  type="color"
-                  value={fmt.companyNameColor}
-                  onChange={(e) =>
-                    setFmt({ ...fmt, companyNameColor: e.target.value })
-                  }
-                  className="h-6 w-8 cursor-pointer rounded border border-slate-300 bg-white p-0"
-                  aria-label="Custom company title color"
-                />
-              </div>
-            </div>
-
-            {/* Section Headings & Terms Text Style */}
-            <div className="space-y-2 border-t border-slate-100 pt-3 text-xs">
-              <div className="font-medium text-slate-700">
-                Section Headings &amp; Terms Text Format
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setFmt({ ...fmt, headingUppercase: !fmt.headingUppercase })
-                  }
-                  className={`inline-flex h-8 items-center rounded border px-2.5 text-xs font-medium ${
-                    fmt.headingUppercase
-                      ? 'border-teal-700 bg-teal-50 text-teal-800'
-                      : 'border-slate-300 bg-white text-slate-600'
-                  }`}
-                >
-                  Headings UPPERCASE
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFmt({ ...fmt, termsBold: !fmt.termsBold })}
-                  className={`inline-flex h-8 items-center gap-1 rounded border px-2.5 text-xs ${
-                    fmt.termsBold
-                      ? 'border-teal-700 bg-teal-50 text-teal-800 font-semibold'
-                      : 'border-slate-300 bg-white text-slate-600'
-                  }`}
-                >
-                  <Bold className="h-3.5 w-3.5" />
-                  Terms Bold
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFmt({ ...fmt, termsItalic: !fmt.termsItalic })}
-                  className={`inline-flex h-8 items-center gap-1 rounded border px-2.5 text-xs ${
-                    fmt.termsItalic
-                      ? 'border-teal-700 bg-teal-50 text-teal-800 italic'
-                      : 'border-slate-300 bg-white text-slate-600'
-                  }`}
-                >
-                  <Italic className="h-3.5 w-3.5" />
-                  Terms Italic
-                </button>
-              </div>
-
-              <div className="flex items-center gap-2 pt-1">
-                <span className="text-slate-600">Description Alignment:</span>
-                <button
-                  type="button"
-                  onClick={() => setFmt({ ...fmt, textAlign: 'left' })}
-                  className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-xs ${
-                    fmt.textAlign === 'left'
-                      ? 'border-teal-700 bg-teal-50 text-teal-800'
-                      : 'border-slate-300 bg-white text-slate-600'
-                  }`}
-                >
-                  <AlignLeft className="h-3 w-3" />
-                  Left
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFmt({ ...fmt, textAlign: 'center' })}
-                  className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-xs ${
-                    fmt.textAlign === 'center'
-                      ? 'border-teal-700 bg-teal-50 text-teal-800'
-                      : 'border-slate-300 bg-white text-slate-600'
-                  }`}
-                >
-                  <AlignCenter className="h-3 w-3" />
-                  Center
                 </button>
               </div>
             </div>
@@ -1281,38 +1120,118 @@ export function SettingsView({
                   Personal Backup &amp; Multi-Device Deployment
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Keep accounting backed up to Google Sheets or portable JSON snapshots across your Windows PC, tablet, and Android phone.
+                  Automatically back up every database entry to Google Sheets and download spreadsheet or JSON backups anytime.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={onOpenGoogleSheets}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  <FileSpreadsheet className="h-3.5 w-3.5 text-teal-700" />
-                  Google Sheets Sync
-                </button>
-                <button
-                  type="button"
                   onClick={onOpenSyncModal}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                 >
-                  <Smartphone className="h-3.5 w-3.5 text-teal-700" />
-                  Device Sync &amp; Links
+                  <span className="relative flex items-center">
+                    <Smartphone className="h-3.5 w-3.5 text-teal-700" />
+                    <span
+                      className={`-right-0.5 -top-0.5 absolute h-2 w-2 rounded-full ring-2 ring-white ${
+                        liveSyncStatus === 'connected' ? 'bg-emerald-500' : 'bg-amber-500'
+                      }`}
+                    />
+                  </span>
+                  <span>Live Device Sync</span>
+                  <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                    {onlineDeviceCount} online
+                  </span>
                 </button>
               </div>
             </div>
 
-            {/* Portable JSON Backup & Restore Controls */}
+            {/* Google Sheets Automatic Backup */}
+            <div className="rounded-md border border-slate-200 bg-slate-50/80 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-800">
+                    <FileSpreadsheet className="h-4 w-4 text-teal-700 shrink-0" />
+                    <span>Google Sheets Automatic Backup</span>
+                    {settings.linkedSpreadsheetId && (
+                      <span
+                        className={`text-[11px] font-medium ${
+                          autoSheetSyncStatus === 'syncing'
+                            ? 'text-teal-700'
+                            : autoSheetSyncStatus === 'error'
+                              ? 'text-red-600'
+                              : !hasSheetsToken || autoSheetSyncStatus === 'needs-auth'
+                                ? 'text-amber-700'
+                                : 'text-emerald-700'
+                        }`}
+                      >
+                        {autoSheetSyncStatus === 'syncing'
+                          ? '· Backing up...'
+                          : autoSheetSyncStatus === 'error'
+                            ? '· Sync error'
+                            : !hasSheetsToken || autoSheetSyncStatus === 'needs-auth'
+                              ? '· Reconnect needed for auto-sync'
+                              : '· Auto-sync active after every entry'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-500">
+                    {settings.linkedSpreadsheetId ? (
+                      <>
+                        Linked sheet:{' '}
+                        <span className="font-medium text-slate-700">
+                          {settings.linkedSpreadsheetTitle || settings.linkedSpreadsheetId}
+                        </span>
+                        {settings.lastGoogleSyncAt &&
+                          ` · Last backed up ${new Date(settings.lastGoogleSyncAt).toLocaleString()}`}
+                      </>
+                    ) : (
+                      'Link or create a Google Sheet so every invoice, expense, stock, customer, and vendor entry backs up automatically.'
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {settings.linkedSpreadsheetId &&
+                    (!hasSheetsToken ||
+                      autoSheetSyncStatus === 'needs-auth' ||
+                      autoSheetSyncStatus === 'error') && (
+                      <button
+                        type="button"
+                        onClick={() => void handleReconnectSheetsClick()}
+                        disabled={backupBusy !== null}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50"
+                      >
+                        <FileSpreadsheet className="h-3.5 w-3.5" />
+                        {backupBusy === 'sheets' ? 'Syncing...' : 'Reconnect & Sync'}
+                      </button>
+                    )}
+                  <button
+                    type="button"
+                    onClick={onOpenGoogleSheets}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5 text-teal-700" />
+                    {settings.linkedSpreadsheetId ? 'Backup & Sheet Settings' : 'Connect Google Sheet'}
+                  </button>
+                </div>
+              </div>
+
+              {autoSheetSyncError && (
+                <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5">
+                  {autoSheetSyncError}
+                </div>
+              )}
+            </div>
+
+            {/* Download & Restore Backups */}
             <div className="border-t border-slate-200 pt-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="text-xs font-medium text-slate-800">
-                    Local JSON Snapshot Backup
+                    Backup &amp; Download Options
                   </div>
                   <div className="text-[11px] text-slate-500">
-                    Downloads all invoices, expenses, stock, customers, vendors, and invoice formatting without credentials.
+                    Download invoices as a spreadsheet (.csv) or full ledger snapshot (.json), or restore from a saved JSON backup.
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -1325,12 +1244,21 @@ export function SettingsView({
                   />
                   <button
                     type="button"
-                    onClick={() => void handleExportBackup()}
+                    onClick={() => void handleDownloadCsv()}
                     disabled={backupBusy !== null}
                     className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    {backupBusy === 'export' ? 'Exporting...' : 'Export Backup JSON'}
+                    {backupBusy === 'csv' ? 'Downloading...' : 'Download Invoices (CSV)'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleExportBackup()}
+                    disabled={backupBusy !== null}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <Download className="h-3.5 w-3.5 text-teal-700" />
+                    {backupBusy === 'export' ? 'Exporting...' : 'Download Backup (JSON)'}
                   </button>
                   <button
                     type="button"

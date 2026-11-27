@@ -131,6 +131,16 @@ export function InvoicePrintModal({
   const totalTaxAmt = roundMoney(cgstAmt + sgstAmt);
   const netValue = roundMoney(itemsSubTotal + totalTaxAmt);
   const balanceDue = roundMoney(Math.max(0, netValue - invoice.paidAmount));
+  const getItemTotalWithTax = (item: (typeof lineItems)[number]) => {
+    const itemRate = item.gstRate ?? invoice.taxRate;
+    const halfRate = roundMoney(itemRate / 2);
+    const itemCgst = roundMoney((item.lineTotal * halfRate) / 100);
+    const itemSgst = roundMoney((item.lineTotal * halfRate) / 100);
+    return roundMoney(item.lineTotal + itemCgst + itemSgst);
+  };
+  const itemsTotalWithTax = roundMoney(
+    lineItems.reduce((acc, it) => acc + getItemTotalWithTax(it), 0)
+  );
 
   // Sum all Pending & Overdue balances for this customer across the ledger
   const normalizedCustomerName = invoice.customerName.trim().toLowerCase();
@@ -668,9 +678,14 @@ export function InvoicePrintModal({
         doc.text(String(item.quantity), (colQty + colTot) / 2, firstLineY, {
           align: 'center',
         });
-        doc.text(formatNum(item.lineTotal), (colTot + R) / 2, firstLineY, {
-          align: 'center',
-        });
+        doc.text(
+          formatNum(getItemTotalWithTax(item)),
+          (colTot + R) / 2,
+          firstLineY,
+          {
+            align: 'center',
+          }
+        );
         y += height;
       }
 
@@ -704,7 +719,7 @@ export function InvoicePrintModal({
       doc.text(String(totalQty), (colQty + colTot) / 2, y + 3.6, {
         align: 'center',
       });
-      doc.text(formatNum(itemsSubTotal), (colTot + R) / 2, y + 3.6, {
+      doc.text(formatNum(itemsTotalWithTax), (colTot + R) / 2, y + 3.6, {
         align: 'center',
       });
       y += totalRowH;
@@ -1134,7 +1149,7 @@ export function InvoicePrintModal({
                     {item.quantity}
                   </td>
                   <td className="px-1 py-[2px] text-center tabular-nums">
-                    {formatNum(item.lineTotal)}
+                    {formatNum(getItemTotalWithTax(item))}
                   </td>
                 </tr>
               ))}
@@ -1160,7 +1175,7 @@ export function InvoicePrintModal({
                   {totalQty}
                 </td>
                 <td className="px-1 py-0.5 text-center tabular-nums">
-                  {formatNum(itemsSubTotal)}
+                  {formatNum(itemsTotalWithTax)}
                 </td>
               </tr>
             </tfoot>

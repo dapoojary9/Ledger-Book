@@ -350,7 +350,7 @@ export async function pushLedgerToGoogleSheets(
     {
       method: 'POST',
       body: JSON.stringify({
-        ranges: REQUIRED_TABS.map((t) => `'${t}'!A1:Z1000`),
+        ranges: REQUIRED_TABS.map((t) => `'${t}'!A1:Z5000`),
       }),
     }
   );
